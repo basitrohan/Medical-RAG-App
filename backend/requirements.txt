@@ -1,0 +1,11 @@
+docling
+fastapi
+uvicorn[standard]
+python-dotenv
+sentence-transformers
+chromadb
+groq
+rank-bm25
+pyjwt
+pwdlib[argon2]
+python-multipart
