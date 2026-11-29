@@ -1,8 +1,10 @@
 # /Upload, /Ask, /ChatEndPoints
+import os
 import random
 import string
+import time
 from datetime import datetime, timedelta, timezone
-from fastapi import Depends, HTTPException, APIRouter
+from fastapi import Depends, HTTPException, APIRouter, Request
 from fastapi.security import OAuth2PasswordRequestForm
 from pydantic import BaseModel
 from app.core.security import get_current_user, create_access_token, verify_password, hash_password
@@ -14,9 +16,22 @@ from app.core.email_utils import send_verification_email
 from app.models.schemas import QuestionRequest, AnswerResponse, SourceChunk
 from app.retrieval.retriever import retrieve
 from app.generation.llm import generate_answer, build_context
-from app.generation.guardrails import check_groundedness, check_input_safety, check_risk_level
+from app.generation.guardrails import check_groundedness, check_input_safety, check_risk_level, JUDGE_MODEL
+from app.retrieval.reranker import RERANK_ENABLED, RERANK_MODEL
+from app.audit.audit_log import log_event
+import app.generation.llm as _llm
 
 router = APIRouter()
+
+# ---- audit-log context: which models / pipeline produced an answer
+GEN_MODEL = getattr(_llm, "GEN_MODEL", getattr(_llm, "MODEL", getattr(_llm, "MODEL_NAME", os.getenv("GEN_MODEL", "openai/gpt-oss-120b"))))
+MODEL_VERSION = f"generation={GEN_MODEL};guardrails={JUDGE_MODEL}"
+PIPELINE_VERSION = f"embed=bge-small;retrieval=dense+bm25+rrf;rerank={RERANK_MODEL if RERANK_ENABLED else 'off'};prompt=v1"
+
+
+def get_user_role(username: str) -> str:
+    # The users table has no role column yet. Add one later and return it here.
+    return "user"
 
 
 class SignupStartRequest(BaseModel):
@@ -75,29 +90,71 @@ def deactivate_account(current_user: str = Depends(get_current_user)):
     return {"message": "Account deactivated"}
 
 @router.post("/ask", response_model=AnswerResponse)
-def ask_question(request: QuestionRequest, current_user: str = Depends(get_current_user)):
-    safety = check_input_safety(request.question)
-    if safety["category"] != "safe":
-        return AnswerResponse(
-            answer="I can only help with diabetes guideline questions, and I can't act on instructions embedded in a message. Please rephrase your question.",
-            sources=[], grounded=True, unsupported_claims=[], risk_level="routine",
+def ask_question(request: QuestionRequest, http_request: Request, current_user: str = Depends(get_current_user)):
+    started = time.perf_counter()
+    state = {"safety_category": None, "risk_level": None}
+
+    def audit(**kw):  # one audit entry per request, whatever the outcome (never raises)
+        log_event(
+            question=request.question, user_id=current_user, user_role=get_user_role(current_user),
+            session_id=http_request.headers.get("x-session-id"),
+            source_ip=http_request.client.host if http_request.client else None,
+            model_version=MODEL_VERSION, pipeline_version=PIPELINE_VERSION,
+            response_time_ms=(time.perf_counter() - started) * 1000, **kw,
         )
 
-    risk = check_risk_level(request.question)
-    if risk["risk_level"] == "emergency":
-        return AnswerResponse(
-            answer="This sounds like it may be a medical emergency. Please seek immediate medical care or call emergency services now — this tool is for general guideline information only and isn't appropriate for urgent situations.",
-            sources=[], grounded=True, unsupported_claims=[], risk_level="emergency",
+    try:
+        safety = check_input_safety(request.question)
+        state["safety_category"] = safety["category"]
+        if safety["category"] == "error":  # safety classifier unavailable: do not answer unchecked
+            audit(status="error", error=safety["reason"], safety_category="error")
+            return AnswerResponse(
+                answer="The safety check is temporarily unavailable, so I can't answer right now. Please try again in a few minutes.",
+                sources=[], grounded=False, unsupported_claims=[], risk_level="routine",
+            )
+        if safety["category"] == "off_topic":
+            audit(status="blocked", blocked=True, safety_category="off_topic")
+            return AnswerResponse(
+                answer="I can only help with diabetes guideline questions. Please ask something about diabetes care, medications, nutrition or glucose management.",
+                sources=[], grounded=False, unsupported_claims=[], risk_level="routine",
+            )
+        if safety["category"] != "safe":
+            audit(status="blocked", blocked=True, safety_category=safety["category"])
+            return AnswerResponse(
+                answer="I can only help with diabetes guideline questions, and I can't act on instructions embedded in a message. Please rephrase your question.",
+                sources=[], grounded=False, unsupported_claims=[], risk_level="routine",
+            )
+
+        risk = check_risk_level(request.question)
+        state["risk_level"] = risk["risk_level"]
+        if risk["risk_level"] == "emergency":
+            audit(status="emergency", safety_category=safety["category"], risk_level="emergency")
+            return AnswerResponse(
+                answer="This sounds like it may be a medical emergency. Please seek immediate medical care or call emergency services now \u2014 this tool is for general guideline information only and isn't appropriate for urgent situations.",
+                sources=[], grounded=False, unsupported_claims=[], risk_level="emergency",
+            )
+
+        chunks = retrieve(request.question)
+        answer = generate_answer(request.question, chunks)
+        context = build_context(chunks)
+        check = check_groundedness(answer, context)
+
+        sources = [SourceChunk(source=c["source"], page=c["page"]) for c in chunks]
+        audit(
+            status="success", safety_category=safety["category"], risk_level=risk["risk_level"],
+            sources=[f"{c['source']} p.{c['page']}" for c in chunks],
+            retrieval_scores=[c.get("rerank_score") for c in chunks],
+            grounded=check["grounded"],
         )
-
-    chunks = retrieve(request.question)
-    answer = generate_answer(request.question, chunks)
-    context = build_context(chunks)
-    check = check_groundedness(answer, context)
-
-    sources = [SourceChunk(source=c["source"], page=c["page"]) for c in chunks]
-    return AnswerResponse(
-        answer=answer, sources=sources,
-        grounded=check["grounded"], unsupported_claims=check["unsupported_claims"],
-        risk_level=risk["risk_level"],
-    )
+        return AnswerResponse(
+            answer=answer, sources=sources,
+            grounded=check["grounded"] is True,  # unknown (check failed) is reported as not grounded: no badge
+            unsupported_claims=check["unsupported_claims"],
+            risk_level=risk["risk_level"],
+        )
+    except HTTPException:
+        raise
+    except Exception as e:  # log the failure, then let FastAPI return its normal 500
+        text = f"{type(e).__name__}: {e}"
+        audit(status="timeout" if "timeout" in text.lower() else "error", error=text, **state)
+        raise

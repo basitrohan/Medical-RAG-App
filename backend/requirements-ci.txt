@@ -1,0 +1,4 @@
+pytest
+ruff
+groq
+python-dotenv

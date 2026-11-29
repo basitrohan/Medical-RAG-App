@@ -1,0 +1,66 @@
+@tailwind base; @tailwind components; @tailwind utilities;
+:root { --bg: 240 240 240; --surface: 255 255 255; --ink: 29 29 31; --muted: 142 142 147; --line: 0 0 0; --accent: 86 185 166; --line-a: .08; }
+.dark { --bg: 0 0 0; --surface: 22 22 24; --ink: 245 245 247; --muted: 138 138 142; --line: 255 255 255; --line-a: .1; }
+html, body { height: 100%; }
+body { @apply bg-bg text-ink antialiased font-sans; transition: background-color .4s, color .4s; }
+.hairline { border: 1px solid rgb(var(--line) / var(--line-a)); }
+:focus-visible { outline: 2px solid rgb(var(--accent)); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; } }
+
+.glass { -webkit-backdrop-filter: blur(22px) saturate(170%); backdrop-filter: blur(22px) saturate(170%); border: 1px solid rgb(255 255 255 / .28); box-shadow: inset 0 1px 0 rgb(255 255 255 / .35), 0 10px 32px rgb(0 0 0 / .10); }
+.dark .glass { border-color: rgb(255 255 255 / .12); box-shadow: inset 0 1px 0 rgb(255 255 255 / .10), 0 10px 32px rgb(0 0 0 / .35); }
+
+/* Markdown inside assistant bubbles (replaces the old App.css .markdown-content) */
+.md > * + * { margin-top: .6em; }
+.md ul { list-style: disc; padding-left: 1.25rem; } .md ol { list-style: decimal; padding-left: 1.25rem; }
+.md h1, .md h2, .md h3 { font-weight: 600; }
+.md a { color: rgb(var(--accent)); text-decoration: underline; }
+.md table { border-collapse: collapse; font-size: .85em; } .md th, .md td { border: 1px solid rgb(var(--line) / .15); padding: .3rem .55rem; text-align: left; }
+.md code { background: rgb(var(--line) / .08); border-radius: 4px; padding: .1em .3em; font-size: .9em; }
+
+/* Frosted nav bar: blurred glass whose lower edge fades into the page */
+.frost-fade { -webkit-backdrop-filter: blur(18px) saturate(160%); backdrop-filter: blur(18px) saturate(160%); background: rgb(var(--bg) / .45);
+  -webkit-mask-image: linear-gradient(to bottom, #000 55%, transparent 100%); mask-image: linear-gradient(to bottom, #000 55%, transparent 100%); }
+
+@media (prefers-reduced-motion: reduce) { .blob, .bob { animation: none !important; } }
+
+/* ---------- Siri-style orb: dark glass sphere, discs + blades tumbling in 3D ---------- */
+@keyframes orbTumble { from { transform: rotate3d(var(--x), var(--y), var(--z), 0deg); } to { transform: rotate3d(var(--x), var(--y), var(--z), 360deg); } }
+@keyframes orbFloat { 0%,100% { transform: translateY(0) scale(1); } 50% { transform: translateY(-7px) scale(1.03); } }
+@keyframes orbBreath { 0%,100% { opacity: .55; transform: scale(.8); } 50% { opacity: 1; transform: scale(1.2); } }
+.orb-wrap { position: relative; width: clamp(190px, min(30vw, 40vh), 300px); aspect-ratio: 1; animation: orbFloat 8s ease-in-out infinite; }
+/* transparent sphere: no fill, just a faint rim that clips the tumbling shapes */
+.orb { position: absolute; inset: 0; border-radius: 9999px; isolation: isolate; background: transparent; box-shadow: none; }
+.orb-3d { position: absolute; inset: 0; display: grid; place-items: center; perspective: 950px; transform-style: preserve-3d; }
+.orb-disc, .orb-blade { position: absolute; border-radius: 9999px; animation: orbTumble var(--t) linear infinite; }
+/* light theme: deeper greens, normal blending so they show on the pale page */
+.orb-disc { background: radial-gradient(ellipse at 40% 35%, var(--cl), color-mix(in srgb, var(--cl) 45%, transparent) 62%, transparent 100%); opacity: .5; filter: blur(1.2px); }
+.orb-blade { background: linear-gradient(90deg, transparent, var(--cl) 30%, var(--cl) 70%, transparent); filter: blur(1px); opacity: .85; }
+.orb-core { position: absolute; left: 50%; top: 50%; width: 22%; height: 22%; margin: -11% 0 0 -11%; border-radius: 9999px; background: radial-gradient(circle, rgb(var(--accent) / .85), rgb(var(--accent) / .25) 50%, transparent 72%); filter: blur(6px); animation: orbBreath 4.2s ease-in-out infinite; }
+/* dark theme: bright additive light on pure black */
+.dark .orb-disc, .dark .orb-blade { mix-blend-mode: screen; }
+.dark .orb-disc { background: radial-gradient(ellipse at 40% 35%, var(--c), color-mix(in srgb, var(--c) 45%, transparent) 62%, transparent 100%); box-shadow: inset 0 0 14px rgb(255 255 255 / .3); }
+.dark .orb-blade { background: linear-gradient(90deg, transparent, var(--c) 30%, var(--c) 70%, transparent); opacity: .9; }
+.dark .orb-core { background: radial-gradient(circle, rgb(255 255 255 / .95), rgb(167 243 208 / .35) 45%, transparent 70%); mix-blend-mode: screen; }
+
+/* ---------- chat bar: thin continuously travelling glow ---------- */
+@property --ga { syntax: "<angle>"; initial-value: 0deg; inherits: false; }
+@keyframes ga { to { --ga: 360deg; } }
+.glow-ring { position: relative; border-radius: 1.5rem; }
+.glow-ring::before, .glow-ring::after { content: ""; position: absolute; inset: -1px; border-radius: inherit; padding: 1.5px; pointer-events: none;
+  background: conic-gradient(from var(--ga), transparent 0deg, transparent 200deg, rgb(var(--accent) / .15) 235deg, rgb(var(--accent)) 300deg, #c4f7ec 335deg, transparent 360deg);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask-composite: exclude; animation: ga 5s linear infinite; }
+.glow-ring::after { filter: blur(7px); opacity: .75; padding: 3px; }
+
+/* ---------- liquid-glass controls ---------- */
+.liquid { background: linear-gradient(180deg, rgb(var(--accent) / .30), rgb(var(--accent) / .10)); -webkit-backdrop-filter: blur(14px) saturate(170%); backdrop-filter: blur(14px) saturate(170%);
+  border: 1px solid rgb(255 255 255 / .4); box-shadow: inset 0 2px 6px rgb(0 0 0 / .10), inset 0 -1.5px 0 rgb(255 255 255 / .75), 0 8px 18px rgb(var(--accent) / .20); }
+.dark .liquid { border-color: rgb(255 255 255 / .16); box-shadow: inset 0 2px 8px rgb(0 0 0 / .35), inset 0 -1.5px 0 rgb(255 255 255 / .35), 0 8px 18px rgb(0 0 0 / .35); }
+.liquid-thumb { background: linear-gradient(180deg, rgb(var(--accent) / .75), rgb(var(--accent) / .45)); box-shadow: inset 0 1px 0 rgb(255 255 255 / .55), inset 0 -2px 4px rgb(0 0 0 / .12), 0 3px 10px rgb(var(--accent) / .35); }
+
+@media (prefers-reduced-motion: reduce) { .orb-wrap, .orb-disc, .orb-blade, .orb-core, .glow-ring::before, .glow-ring::after { animation: none !important; } }
+
+/* wave: light = plain translucent greens; dark = soft additive, kept dim so the heading stays readable */
+
+.dark .orb-ribbon { mix-blend-mode: screen; opacity: .5; }
+@media (prefers-reduced-motion: reduce) { .orb-wave { animation: none !important; } }

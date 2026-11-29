@@ -1,0 +1,25 @@
+name: Risk classifier check (manual)
+
+# Manual only: this calls the real Groq API and uses the same daily token quota as your local runs.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  risk-check:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install groq python-dotenv
+      - name: Emergency questions must be classified as emergency
+        env:
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+        run: python -m evals.risk_check

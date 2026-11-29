@@ -1,6 +1,16 @@
 .venv/
 __pycache__/
 *.pyc
+.pytest_cache/
 .env
-data/raw/
-data/processed/
+.env.*
+# data (chroma index, users.db) comes from the mounted volume, never baked into the image
+data/
+# audit log must never be copied into an image
+audit.db*
+# dev-only
+tests/
+evals/results/
+requirements-eval.txt
+tamper_test.py
+.vscode/

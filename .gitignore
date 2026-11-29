@@ -1,11 +1,27 @@
-backend/.venv/
-backend/__pycache__/
-backend/.env
+# python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+
+# secrets and local data
+.env
+.env.*
+!.env.example
 backend/data/raw/
 backend/data/processed/
 backend/data/users.db
-
-frontend/node_modules/
-frontend/dist/
-frontend/.env
 data/users.db
+audit.db*
+tamper_test.py
+
+# frontend
+node_modules/
+.next/
+dist/
+frontend/.env*
+
+# eval outputs
+backend/evals/results*/.
+backend/evals/results*/
