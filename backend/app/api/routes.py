@@ -1,18 +1,23 @@
 # /Upload, /Ask, /ChatEndPoints
+import hmac
 import os
-import random
+import secrets
+import sqlite3
 import string
 import time
 from datetime import datetime, timedelta, timezone
 from fastapi import Depends, HTTPException, APIRouter, Request
 from fastapi.security import OAuth2PasswordRequestForm
 from pydantic import BaseModel
-from app.core.security import get_current_user, create_access_token, verify_password, hash_password
+from app.core.security import get_current_user, create_access_token, verify_password, hash_password, hash_otp, DUMMY_HASH
 from app.core.users_db import (
     get_user, create_user, get_user_by_email,
-    create_pending_signup, get_pending_signup, delete_pending_signup, deactivate_user
+    create_pending_signup, get_pending_signup, delete_pending_signup, deactivate_user,
+    increment_pending_attempts, purge_expired_pending,
 )
 from app.core.email_utils import send_verification_email
+from app.core.ratelimit import limiter, client_ip
+from app.core.validation import normalize_username, validate_signup
 from app.models.schemas import QuestionRequest, AnswerResponse, SourceChunk
 from app.retrieval.retriever import retrieve
 from app.generation.llm import generate_answer, build_context
@@ -27,6 +32,13 @@ router = APIRouter()
 GEN_MODEL = getattr(_llm, "GEN_MODEL", getattr(_llm, "MODEL", getattr(_llm, "MODEL_NAME", os.getenv("GEN_MODEL", "openai/gpt-oss-120b"))))
 MODEL_VERSION = f"generation={GEN_MODEL};guardrails={JUDGE_MODEL}"
 PIPELINE_VERSION = f"embed=bge-small;retrieval=dense+bm25+rrf;rerank={RERANK_MODEL if RERANK_ENABLED else 'off'};prompt=v1"
+
+
+# ---- abuse protection (all overridable from .env)
+MAX_OTP_ATTEMPTS = 5
+MAX_QUESTION_CHARS = int(os.getenv("MAX_QUESTION_CHARS", "1000"))
+ASK_PER_MINUTE = int(os.getenv("ASK_PER_MINUTE", "10"))
+ASK_PER_DAY = int(os.getenv("ASK_PER_DAY", "100"))
 
 
 def get_user_role(username: str) -> str:
@@ -45,42 +57,82 @@ class SignupVerifyRequest(BaseModel):
 
 
 @router.post("/signup/start")
-def signup_start(request: SignupStartRequest):
-    if get_user(request.username):
+def signup_start(request: SignupStartRequest, http_request: Request):
+    limiter.check(f"signup:ip:{client_ip(http_request)}", 5, 3600)
+    try:
+        username, email = validate_signup(request.username, request.email, request.password)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    limiter.check(f"signup:email:{email}", 3, 3600)
+
+    now = datetime.now(timezone.utc)
+    purge_expired_pending(now.isoformat())
+    if get_user(username):
         raise HTTPException(status_code=400, detail="Username already taken")
-    if get_user_by_email(request.email):
+    if get_user_by_email(email):
         raise HTTPException(status_code=400, detail="Email already registered")
-    code = "".join(random.choices(string.digits, k=6))
-    expires_at = (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat()
-    create_pending_signup(request.username, request.email, hash_password(request.password), code, expires_at)
-    send_verification_email(request.email, code)
+
+    # Someone else's signup for this username is in progress: only the person who knows the password
+    # they chose may replace it (fixing an email typo works; overwriting a stranger's signup does not).
+    existing = get_pending_signup(username)
+    if existing and existing["email"] != email and not verify_password(request.password, existing["hashed_password"]):
+        raise HTTPException(status_code=409, detail="A signup for this username is already in progress. Please choose another username or try again in a few minutes.")
+
+    code = "".join(secrets.choice(string.digits) for _ in range(6))
+    expires_at = (now + timedelta(minutes=10)).isoformat()
+    create_pending_signup(username, email, hash_password(request.password), hash_otp(code), expires_at)
+    try:
+        send_verification_email(email, code)
+    except Exception:
+        delete_pending_signup(username)
+        raise HTTPException(status_code=502, detail="Could not send the verification email. Please try again later.")
     return {"message": "Verification code sent to your email"}
 
 
 @router.post("/signup/verify")
-def signup_verify(request: SignupVerifyRequest):
-    pending = get_pending_signup(request.username)
+def signup_verify(request: SignupVerifyRequest, http_request: Request):
+    limiter.check(f"verify:ip:{client_ip(http_request)}", 20, 600)
+    username = normalize_username(request.username)
+    pending = get_pending_signup(username)
     if not pending:
         raise HTTPException(status_code=400, detail="No pending signup found for this username")
     if datetime.now(timezone.utc) > datetime.fromisoformat(pending["expires_at"]):
-        delete_pending_signup(request.username)
+        delete_pending_signup(username)
         raise HTTPException(status_code=400, detail="Verification code expired, please sign up again")
-    if request.code != pending["code"]:
+    if pending["attempts"] >= MAX_OTP_ATTEMPTS:
+        delete_pending_signup(username)
+        raise HTTPException(status_code=400, detail="Too many incorrect attempts. Please sign up again.")
+    if not hmac.compare_digest(hash_otp((request.code or "").strip()), pending["code"]):
+        increment_pending_attempts(username)
         raise HTTPException(status_code=400, detail="Incorrect verification code")
 
-    create_user(pending["username"], pending["email"], pending["hashed_password"])
-    delete_pending_signup(request.username)
+    try:
+        create_user(pending["username"], pending["email"], pending["hashed_password"])
+    except sqlite3.IntegrityError:  # lost a race with another signup
+        delete_pending_signup(username)
+        raise HTTPException(status_code=400, detail="That username or email is already registered")
+    delete_pending_signup(username)
     token = create_access_token(pending["username"])
     return {"access_token": token, "token_type": "bearer"}
 
 
 @router.post("/login")
-def login(form_data: OAuth2PasswordRequestForm = Depends()):
-    user = get_user(form_data.username)
-    if not user or not verify_password(form_data.password, user["hashed_password"]):
+def login(http_request: Request, form_data: OAuth2PasswordRequestForm = Depends()):
+    limiter.check(f"login:ip:{client_ip(http_request)}", 30, 300)
+    name = form_data.username.strip()
+    ukey = f"login:user:{name.lower()}"
+    if limiter.is_blocked(ukey, 5, 300):
+        raise HTTPException(status_code=429, detail="Too many failed attempts. Please try again in a few minutes.")
+    user = get_user(name)
+    too_long = len(form_data.password) > 128
+    # always run one password check (against a dummy hash when the user is unknown) so timing does not reveal accounts
+    ok = (not too_long) and verify_password(form_data.password, user["hashed_password"] if user else DUMMY_HASH)
+    if not user or not ok:
+        limiter.hit(ukey)
         raise HTTPException(status_code=401, detail="Incorrect username or password")
     if not user["is_active"]:
         raise HTTPException(status_code=401, detail="This account has been deactivated")
+    limiter.reset(ukey)
     token = create_access_token(user["username"])
     return {"access_token": token, "token_type": "bearer"}
 
@@ -96,12 +148,22 @@ def ask_question(request: QuestionRequest, http_request: Request, current_user: 
 
     def audit(**kw):  # one audit entry per request, whatever the outcome (never raises)
         log_event(
-            question=request.question, user_id=current_user, user_role=get_user_role(current_user),
+            question=request.question[:MAX_QUESTION_CHARS], user_id=current_user, user_role=get_user_role(current_user),
             session_id=http_request.headers.get("x-session-id"),
-            source_ip=http_request.client.host if http_request.client else None,
+            source_ip=client_ip(http_request),
             model_version=MODEL_VERSION, pipeline_version=PIPELINE_VERSION,
             response_time_ms=(time.perf_counter() - started) * 1000, **kw,
         )
+
+    try:
+        limiter.check(f"ask:min:{current_user}", ASK_PER_MINUTE, 60)
+        limiter.check(f"ask:day:{current_user}", ASK_PER_DAY, 86400)
+    except HTTPException:
+        audit(status="blocked", blocked=True, safety_category="rate_limited")
+        raise
+    if len(request.question) > MAX_QUESTION_CHARS:
+        audit(status="blocked", blocked=True, safety_category="too_long")
+        raise HTTPException(status_code=400, detail=f"Question is too long (max {MAX_QUESTION_CHARS} characters).")
 
     try:
         safety = check_input_safety(request.question)

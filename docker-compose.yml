@@ -14,7 +14,7 @@ services:
       - audit_data:/app/audit             # audit.db (append-only log)
       - hf_cache:/app/.cache/huggingface  # embedding + reranker models, downloaded once
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/docs')"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/')"]
       interval: 15s
       timeout: 5s
       retries: 10
