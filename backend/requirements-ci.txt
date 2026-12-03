@@ -2,3 +2,7 @@ pytest
 ruff
 groq
 python-dotenv
+fastapi
+PyJWT
+httpx
+python-multipart
