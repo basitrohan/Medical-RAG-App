@@ -26,6 +26,8 @@ def init_db():
         c.execute("""CREATE TABLE IF NOT EXISTS pending_signups (
             username TEXT PRIMARY KEY, email TEXT NOT NULL, hashed_password TEXT NOT NULL,
             code TEXT NOT NULL, expires_at TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0)""")
+        c.execute("""CREATE TABLE IF NOT EXISTS login_challenges (
+            username TEXT PRIMARY KEY COLLATE NOCASE, code TEXT NOT NULL, expires_at TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0)""")
         # migrate an older pending_signups table that has no attempts column
         cols = {r[1] for r in c.execute("PRAGMA table_info(pending_signups)")}
         if "attempts" not in cols:
@@ -95,3 +97,26 @@ def deactivate_user(username: str):
 def delete_user_permanently(username: str):
     with _conn() as c:
         c.execute("DELETE FROM users WHERE username = ? COLLATE NOCASE", (username,))
+
+
+# ---- login codes (second step of login): one live code per user, stored hashed
+def create_login_challenge(username: str, code: str, expires_at: str):
+    """`code` must already be hashed. A new code replaces any earlier one and resets the attempt counter."""
+    with _conn() as c:
+        c.execute("INSERT OR REPLACE INTO login_challenges (username, code, expires_at, attempts) VALUES (?, ?, ?, 0)", (username, code, expires_at))
+
+
+def get_login_challenge(username: str):
+    with _conn() as c:
+        row = c.execute("SELECT username, code, expires_at, attempts FROM login_challenges WHERE username = ? COLLATE NOCASE", (username,)).fetchone()
+    return {"username": row[0], "code": row[1], "expires_at": row[2], "attempts": row[3]} if row else None
+
+
+def increment_login_attempts(username: str):
+    with _conn() as c:
+        c.execute("UPDATE login_challenges SET attempts = attempts + 1 WHERE username = ? COLLATE NOCASE", (username,))
+
+
+def delete_login_challenge(username: str):
+    with _conn() as c:
+        c.execute("DELETE FROM login_challenges WHERE username = ? COLLATE NOCASE", (username,))

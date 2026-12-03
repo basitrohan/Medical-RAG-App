@@ -25,3 +25,4 @@ frontend/.env*
 # eval outputs
 backend/evals/results*/.
 backend/evals/results*/
+backend/data/users*.db

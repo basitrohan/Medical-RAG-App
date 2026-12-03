@@ -1,6 +1,6 @@
 "use client";
 import { FormEvent, useState } from "react";
-import { login, signupStart, signupVerify } from "@/lib/api";
+import { login, loginVerify, signupStart, signupVerify } from "@/lib/api";
 
 const field = "h-11 w-full rounded-xl border border-ink/10 bg-surface/40 px-4 text-sm outline-none backdrop-blur-md transition-all duration-300 ease-apple placeholder:text-muted/70 hover:-translate-y-px hover:border-accent/40 hover:bg-surface/60 hover:shadow-md hover:shadow-accent/10 focus:-translate-y-px focus:border-accent/60 focus:bg-surface/70 focus:ring-2 focus:ring-accent/20";
 const link = "relative font-medium text-ink transition-colors duration-300 hover:text-accent after:absolute after:-bottom-0.5 after:left-0 after:h-px after:w-full after:origin-left after:scale-x-0 after:bg-accent after:transition-transform after:duration-300 after:ease-apple hover:after:scale-x-100";
@@ -25,6 +25,7 @@ export default function AuthScreen({ revealed, leaving, onAuth }: { revealed: bo
   const [code, setCode] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+  const [hint, setHint] = useState("");
 
   const run = async (e: FormEvent, fn: () => Promise<void>) => {
     e.preventDefault(); setError(""); setLoading(true);
@@ -40,9 +41,11 @@ export default function AuthScreen({ revealed, leaving, onAuth }: { revealed: bo
     className: `transition-all duration-[800ms] ease-apple ${on ? "translate-y-0 opacity-100 blur-0" : leaving ? "-translate-y-3 scale-[.97] opacity-0 blur-sm" : "translate-y-5 opacity-0 blur-sm"}`,
   });
 
-  const title = view === "login" ? "Welcome back" : step === 1 ? "Create your account" : "Check your email";
+  const title = view === "login" ? (step === 1 ? "Welcome back" : "Check your email") : step === 1 ? "Create your account" : "Check your email";
   const sub = view === "login"
-    ? <>Your Diabetic Assistant. <button type="button" className={link} onClick={() => switchTo("signup")}>Sign up for first time</button></>
+    ? step === 2
+      ? <>We sent a 6-digit code to {hint || "your email"}</>
+      : <>First time here? <button type="button" className={link} onClick={() => switchTo("signup")}>Sign up for free</button></>
     : step === 1
       ? <>Already have an account? <button type="button" className={link} onClick={() => switchTo("login")}>Log in</button></>
       : <>We sent a 6-digit code to {email}</>;
@@ -67,10 +70,17 @@ export default function AuthScreen({ revealed, leaving, onAuth }: { revealed: bo
         <p {...st(2)} className={`mt-2 text-center text-sm text-muted ${st(2).className}`}>{sub}</p>
 
         <div {...st(3)} className={`w-full ${st(3).className}`}>
-          {view === "login" ? (
+          {view === "login" && step === 2 ? (
+            <form key="login-verify" className="animate-rise mt-8 flex w-full flex-col gap-3" onSubmit={(e) => run(e, async () => { const d = await loginVerify(username, code); onAuth(d.access_token, username); })}>
+              <input className={`${field} text-center tracking-[0.4em]`} value={code} onChange={(e) => setCode(e.target.value)} placeholder="6-digit code" maxLength={6} inputMode="numeric" autoComplete="one-time-code" autoFocus />
+              {err}
+              <Submit loading={loading}>{loading ? "Verifying..." : "Verify & Sign in"}</Submit>
+              <button type="button" className="text-center text-xs text-muted transition-all duration-300 hover:-translate-x-0.5 hover:text-ink" onClick={() => { setStep(1); setCode(""); setError(""); }}>← Back</button>
+            </form>
+          ) : view === "login" ? (
             <form key="login" className="animate-rise mt-8 flex w-full flex-col gap-3" onSubmit={(e) => run(e, async () => {
-              try { const d = await login(username, password); onAuth(d.access_token, username); }
-              catch { throw new Error("Invalid username or password"); }
+              const d = await login(username, password);
+              setHint(d.email_hint || ""); setCode(""); setStep(2);
             })}>
               <input className={field} value={username} onChange={(e) => setUsername(e.target.value)} placeholder="Username" autoComplete="username" />
               <input className={field} type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Password" autoComplete="current-password" />

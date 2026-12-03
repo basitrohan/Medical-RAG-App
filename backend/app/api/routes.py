@@ -14,8 +14,9 @@ from app.core.users_db import (
     get_user, create_user, get_user_by_email,
     create_pending_signup, get_pending_signup, delete_pending_signup, deactivate_user,
     increment_pending_attempts, purge_expired_pending,
+    create_login_challenge, get_login_challenge, increment_login_attempts, delete_login_challenge,
 )
-from app.core.email_utils import send_verification_email
+from app.core.email_utils import send_verification_email, send_login_code_email
 from app.core.ratelimit import limiter, client_ip
 from app.core.validation import normalize_username, validate_signup
 from app.models.schemas import QuestionRequest, AnswerResponse, SourceChunk
@@ -54,6 +55,15 @@ class SignupStartRequest(BaseModel):
 class SignupVerifyRequest(BaseModel):
     username: str
     code: str
+
+class LoginVerifyRequest(BaseModel):
+    username: str
+    code: str
+
+
+def _mask_email(email: str) -> str:
+    name, _, domain = email.partition("@")
+    return f"{name[:1]}***@{domain}"
 
 
 @router.post("/signup/start")
@@ -133,8 +143,41 @@ def login(http_request: Request, form_data: OAuth2PasswordRequestForm = Depends(
     if not user["is_active"]:
         raise HTTPException(status_code=401, detail="This account has been deactivated")
     limiter.reset(ukey)
-    token = create_access_token(user["username"])
-    return {"access_token": token, "token_type": "bearer"}
+    # password is correct: a second factor (6-digit code emailed to the account address) is required
+    limiter.check(f"logincode:user:{user['username'].lower()}", 5, 3600)
+    code = "".join(secrets.choice(string.digits) for _ in range(6))
+    expires_at = (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat()
+    create_login_challenge(user["username"], hash_otp(code), expires_at)
+    try:
+        send_login_code_email(user["email"], code)
+    except Exception:
+        delete_login_challenge(user["username"])
+        raise HTTPException(status_code=502, detail="Could not send the login code. Please try again later.")
+    return {"mfa_required": True, "email_hint": _mask_email(user["email"]), "message": "Login code sent to your email"}
+
+
+@router.post("/login/verify")
+def login_verify(request: LoginVerifyRequest, http_request: Request):
+    limiter.check(f"loginverify:ip:{client_ip(http_request)}", 20, 600)
+    name = request.username.strip()
+    challenge = get_login_challenge(name)
+    if not challenge:
+        raise HTTPException(status_code=400, detail="No login in progress. Please log in again.")
+    if datetime.now(timezone.utc) > datetime.fromisoformat(challenge["expires_at"]):
+        delete_login_challenge(name)
+        raise HTTPException(status_code=400, detail="Code expired. Please log in again.")
+    if challenge["attempts"] >= MAX_OTP_ATTEMPTS:
+        delete_login_challenge(name)
+        raise HTTPException(status_code=400, detail="Too many incorrect attempts. Please log in again.")
+    if not hmac.compare_digest(hash_otp((request.code or "").strip()), challenge["code"]):
+        increment_login_attempts(name)
+        raise HTTPException(status_code=400, detail="Incorrect code")
+    user = get_user(name)
+    if not user or not user["is_active"]:
+        delete_login_challenge(name)
+        raise HTTPException(status_code=401, detail="This account is not active")
+    delete_login_challenge(name)  # single use
+    return {"access_token": create_access_token(user["username"]), "token_type": "bearer"}
 
 @router.post("/account/deactivate")
 def deactivate_account(current_user: str = Depends(get_current_user)):

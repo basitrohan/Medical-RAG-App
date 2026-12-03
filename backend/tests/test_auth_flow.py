@@ -48,15 +48,16 @@ def env(routes, tmp_path, monkeypatch):
     users_db.init_db()
     ratelimit.limiter._hits.clear()
 
-    sent = {}
+    sent, login_sent = {}, {}
     monkeypatch.setattr(routes, "send_verification_email", lambda to, code: sent.__setitem__(to, code))
+    monkeypatch.setattr(routes, "send_login_code_email", lambda to, code: login_sent.__setitem__(to, code))
     monkeypatch.setattr(routes, "check_input_safety", lambda q: {"category": "safe", "reason": ""})
     monkeypatch.setattr(routes, "check_risk_level", lambda q: {"risk_level": "routine", "note": ""})
     monkeypatch.setattr(routes, "check_groundedness", lambda a, c: {"grounded": True, "unsupported_claims": []})
 
     app = FastAPI()
     app.include_router(routes.router)
-    return types.SimpleNamespace(client=TestClient(app), sent=sent, routes=routes, users_db=users_db, ratelimit=ratelimit)
+    return types.SimpleNamespace(client=TestClient(app), sent=sent, login_sent=login_sent, routes=routes, users_db=users_db, ratelimit=ratelimit)
 
 
 def signup(env, username="alice", email="alice@example.com", password="password123"):
@@ -152,7 +153,7 @@ def test_login_success_resets_failures_and_is_case_insensitive(env):
     for _ in range(3):
         env.client.post("/login", data={"username": "alice", "password": "nope-nope"})
     r = env.client.post("/login", data={"username": "ALICE", "password": "password123"})
-    assert r.status_code == 200 and "access_token" in r.json()
+    assert r.status_code == 200 and r.json()["mfa_required"] is True and "access_token" not in r.json()
 
 
 def test_unknown_user_still_runs_a_password_check(env, monkeypatch):
@@ -215,3 +216,94 @@ def test_main_app_hardening(env, monkeypatch, tmp_path):
     assert ok.headers.get("access-control-allow-origin") == "https://glyco.vercel.app"
     evil = client.options("/login", headers={"Origin": "https://evil.example", "Access-Control-Request-Method": "POST"})
     assert "access-control-allow-origin" not in evil.headers
+
+
+# ---------------------------------------------------------------- login second factor (emailed 6-digit code)
+def _login_step1(env, username="alice", password="password123"):
+    return env.client.post("/login", data={"username": username, "password": password})
+
+
+def test_login_requires_emailed_code_then_issues_token(env):
+    signup_and_login(env)
+    r = _login_step1(env)
+    assert r.status_code == 200 and r.json()["mfa_required"] is True
+    assert "access_token" not in r.json() and r.json()["email_hint"] == "a***@example.com"
+    code = env.login_sent["alice@example.com"]
+    assert len(code) == 6 and code.isdigit()
+    assert env.users_db.get_login_challenge("alice")["code"] != code  # stored hashed
+    r = env.client.post("/login/verify", json={"username": "alice", "code": code})
+    assert r.status_code == 200
+    ask = env.client.post("/ask", json={"question": "What is the A1C target?"}, headers=auth(r.json()["access_token"]))
+    assert ask.status_code == 200
+
+
+def test_login_code_is_single_use(env):
+    signup_and_login(env)
+    _login_step1(env)
+    code = env.login_sent["alice@example.com"]
+    assert env.client.post("/login/verify", json={"username": "alice", "code": code}).status_code == 200
+    assert env.client.post("/login/verify", json={"username": "alice", "code": code}).status_code == 400
+
+
+def test_wrong_password_sends_no_code(env):
+    signup_and_login(env)
+    assert _login_step1(env, password="wrong-password").status_code == 401
+    assert env.login_sent == {}
+
+
+def test_login_code_locks_after_five_wrong_attempts(env):
+    signup_and_login(env)
+    _login_step1(env)
+    good = env.login_sent["alice@example.com"]
+    wrong = "000000" if good != "000000" else "111111"
+    for _ in range(5):
+        r = env.client.post("/login/verify", json={"username": "alice", "code": wrong})
+        assert r.status_code == 400 and "Incorrect" in r.json()["detail"]
+    r = env.client.post("/login/verify", json={"username": "alice", "code": good})
+    assert r.status_code == 400 and "Too many" in r.json()["detail"]
+
+
+def test_login_code_expires(env):
+    signup_and_login(env)
+    _login_step1(env)
+    code = env.login_sent["alice@example.com"]
+    env.users_db.create_login_challenge("alice", env.routes.hash_otp(code), "2000-01-01T00:00:00+00:00")
+    r = env.client.post("/login/verify", json={"username": "alice", "code": code})
+    assert r.status_code == 400 and "expired" in r.json()["detail"].lower()
+
+
+def test_login_verify_without_login_and_cannot_be_used_for_other_users(env):
+    signup_and_login(env)
+    signup_and_login(env, "bob", "bob@example.com", "password456")
+    _login_step1(env, "alice")
+    alice_code = env.login_sent["alice@example.com"]
+    assert env.client.post("/login/verify", json={"username": "bob", "code": alice_code}).status_code == 400
+    assert env.client.post("/login/verify", json={"username": "nobody", "code": "123456"}).status_code == 400
+
+
+def test_login_code_email_failure_is_clean_error(env, monkeypatch):
+    signup_and_login(env)
+    def boom(to, code): raise RuntimeError("smtp password leaked here")
+    monkeypatch.setattr(env.routes, "send_login_code_email", boom)
+    r = _login_step1(env)
+    assert r.status_code == 502 and "smtp" not in r.text.lower()
+    assert env.users_db.get_login_challenge("alice") is None
+
+
+def test_login_code_sends_are_rate_limited(env):
+    signup_and_login(env)
+    codes = [_login_step1(env).status_code for _ in range(6)]
+    assert codes[:5] == [200] * 5 and codes[5] == 429
+
+
+def test_reset_users_script_backs_up_and_wipes(env, tmp_path, monkeypatch):
+    import importlib
+    signup_and_login(env)
+    _login_step1(env)
+    mod = importlib.import_module("scripts.reset_users")
+    monkeypatch.setattr(mod, "DB", env.users_db.DB_PATH)
+    assert mod.main(["--yes"]) == 0
+    assert env.users_db.get_user("alice") is None and env.users_db.get_login_challenge("alice") is None
+    assert list(tmp_path.glob("users.backup-*.db"))
+    env.users_db.init_db()
+    assert signup(env).status_code == 200  # same name/email can sign up again

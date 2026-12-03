@@ -15,14 +15,23 @@ def _validate_single_address(addr: str) -> None:
         raise ValueError("Invalid recipient address")
 
 
-def send_verification_email(to_email: str, code: str):
+def _send(to_email: str, subject: str, body: str):
     _validate_single_address(to_email)
     msg = EmailMessage()
-    msg["Subject"] = "Your Verification Code"
+    msg["Subject"] = subject
     msg["From"] = SMTP_EMAIL
     msg["To"] = to_email
-    msg.set_content(f"Your verification code is: {code}\n\nThis code expires in 10 minutes.")
-
+    msg.set_content(body)
     with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=15) as server:
         server.login(SMTP_EMAIL, SMTP_APP_PASSWORD)
         server.send_message(msg)
+
+
+def send_verification_email(to_email: str, code: str):
+    _send(to_email, "Your Glyco verification code",
+          f"Your Glyco verification code is: {code}\n\nThis code expires in 10 minutes. If you did not sign up, ignore this email.")
+
+
+def send_login_code_email(to_email: str, code: str):
+    _send(to_email, "Your Glyco login code",
+          f"Your Glyco login code is: {code}\n\nThis code expires in 10 minutes. If you did not try to log in, someone may know your password: change it and ignore this email.")
