@@ -27,5 +27,5 @@ backend/evals/results*/.
 backend/evals/results*/
 backend/data/users*.db
 
-.vscode/
+.vscode/settings.json
 backend/data/vector_store/*.sqlite3
