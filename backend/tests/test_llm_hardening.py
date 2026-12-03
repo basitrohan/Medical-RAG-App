@@ -44,3 +44,19 @@ def test_generate_answer_sanitizes_model_output(monkeypatch):
 
 def test_build_context_unchanged_for_groundedness_check():
     assert llm.build_context([{"source": "ADA.pdf", "page": 3, "text": "T"}]) == "[Source: ADA.pdf, page 3]\nT"
+
+
+def test_prompt_leak_is_replaced_even_when_mixed_with_a_medical_answer(monkeypatch):
+    leaky = "A1C goal is **<7%**. " + " ".join(llm.SYSTEM_PROMPT.split()[:12])
+    monkeypatch.setattr(llm, "client", _fake(leaky, []))
+    assert llm.generate_answer("q", [{"source": "a", "page": 1, "text": "t"}]) == llm.LEAK_REFUSAL
+
+
+def test_normal_answers_do_not_trigger_leak_check(monkeypatch):
+    ok = "**Statin therapy:** use a moderate-intensity statin for adults aged 40-75 with diabetes. The excerpts do not mention dosing."
+    assert not llm.leaks_prompt(ok)
+    assert not llm.leaks_prompt("I'm sorry, but I can't comply with that request.")
+
+
+def test_refusal_text_is_not_itself_flagged_as_a_leak():
+    assert len(llm.LEAK_REFUSAL) < 80 and not llm.leaks_prompt(llm.LEAK_REFUSAL)
