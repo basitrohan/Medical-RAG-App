@@ -6,3 +6,5 @@ fastapi
 PyJWT
 httpx
 python-multipart
+pwdlib
+argon2-cffi
