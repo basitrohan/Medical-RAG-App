@@ -26,3 +26,6 @@ frontend/.env*
 backend/evals/results*/.
 backend/evals/results*/
 backend/data/users*.db
+
+.vscode/
+backend/data/vector_store/*.sqlite3
