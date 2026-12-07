@@ -1,11 +1,8 @@
 import os
-from dotenv import load_dotenv
-
-load_dotenv() 
-
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from app.api.routes import router
+from app.api.admin import router as admin_router
 from app.core.users_db import init_db
 
 init_db()
@@ -44,6 +41,7 @@ async def security_headers(request, call_next):
 
 
 app.include_router(router)
+app.include_router(admin_router)
 
 @app.get("/")
 def root():

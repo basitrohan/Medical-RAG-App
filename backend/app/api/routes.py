@@ -2,7 +2,6 @@
 import hmac
 import os
 import secrets
-import sqlite3
 import string
 import time
 from datetime import datetime, timedelta, timezone
@@ -11,6 +10,7 @@ from fastapi.security import OAuth2PasswordRequestForm
 from pydantic import BaseModel
 from app.core.security import get_current_user, create_access_token, verify_password, hash_password, hash_otp, DUMMY_HASH
 from app.core.users_db import (
+    INTEGRITY_ERRORS,
     get_user, create_user, get_user_by_email,
     create_pending_signup, get_pending_signup, delete_pending_signup, deactivate_user,
     increment_pending_attempts, purge_expired_pending,
@@ -43,8 +43,8 @@ ASK_PER_DAY = int(os.getenv("ASK_PER_DAY", "100"))
 
 
 def get_user_role(username: str) -> str:
-    # The users table has no role column yet. Add one later and return it here.
-    return "user"
+    user = get_user(username)
+    return (user or {}).get("role") or "user"
 
 
 class SignupStartRequest(BaseModel):
@@ -118,7 +118,7 @@ def signup_verify(request: SignupVerifyRequest, http_request: Request):
 
     try:
         create_user(pending["username"], pending["email"], pending["hashed_password"])
-    except sqlite3.IntegrityError:  # lost a race with another signup
+    except INTEGRITY_ERRORS:  # lost a race with another signup
         delete_pending_signup(username)
         raise HTTPException(status_code=400, detail="That username or email is already registered")
     delete_pending_signup(username)
@@ -178,6 +178,11 @@ def login_verify(request: LoginVerifyRequest, http_request: Request):
         raise HTTPException(status_code=401, detail="This account is not active")
     delete_login_challenge(name)  # single use
     return {"access_token": create_access_token(user["username"]), "token_type": "bearer"}
+
+@router.get("/me")
+def me(current_user: str = Depends(get_current_user)):
+    return {"username": current_user, "role": get_user_role(current_user)}
+
 
 @router.post("/account/deactivate")
 def deactivate_account(current_user: str = Depends(get_current_user)):

@@ -59,3 +59,12 @@ def get_current_user(token: str = Depends(oauth2_scheme)) -> str:
     if not user or not user["is_active"]:
         raise HTTPException(status_code=401, detail="This account is not active")
     return user["username"]
+
+
+def require_admin(username: str = Depends(get_current_user)) -> str:
+    """Admin-only routes. The role is read from the database on every request, so a demotion or
+    deactivation takes effect immediately, even for tokens that were issued earlier."""
+    user = get_user(username)
+    if not user or user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Admin access required")
+    return user["username"]

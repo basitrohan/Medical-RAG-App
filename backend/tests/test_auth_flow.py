@@ -45,6 +45,14 @@ def env(routes, tmp_path, monkeypatch):
 
     monkeypatch.setattr(users_db, "DB_PATH", tmp_path / "users.db")
     monkeypatch.setattr(audit_log, "DB_PATH", str(tmp_path / "audit.db"))
+    pg_url = os.environ.get("TEST_DATABASE_URL")
+    if pg_url:  # run the whole suite against a real Postgres:  TEST_DATABASE_URL=postgresql://... pytest
+        import psycopg
+        from app.core import db
+        monkeypatch.setattr(db, "DATABASE_URL", pg_url)
+        with psycopg.connect(pg_url, autocommit=True) as c:
+            c.execute("DROP TABLE IF EXISTS users, pending_signups, login_challenges, audit_log")
+        audit_log._PG_READY.discard(pg_url)
     users_db.init_db()
     ratelimit.limiter._hits.clear()
 
@@ -296,6 +304,7 @@ def test_login_code_sends_are_rate_limited(env):
     assert codes[:5] == [200] * 5 and codes[5] == 429
 
 
+@pytest.mark.skipif(bool(os.environ.get("TEST_DATABASE_URL")), reason="SQLite-only script")
 def test_reset_users_script_backs_up_and_wipes(env, tmp_path, monkeypatch):
     import importlib
     signup_and_login(env)

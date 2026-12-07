@@ -1,8 +1,12 @@
-"""Small in-memory rate limiter + client-IP helper (no extra dependency).
-State is per process and resets on restart, which is fine for a single-worker deployment."""
+"""Rate limiter + client-IP helper.
+Default: in-memory (per process, resets on restart, no extra dependency).
+Set REDIS_URL to share the state across workers/restarts; if Redis is unreachable the app keeps
+working with the in-memory limiter (logged), it never fails open or crashes."""
+import logging
 import os
 import threading
 import time
+import uuid
 from collections import defaultdict, deque
 
 from fastapi import HTTPException
@@ -70,4 +74,104 @@ class RateLimiter:
             q.append(self._clock())
 
 
-limiter = RateLimiter()
+def _too_many(retry: int) -> HTTPException:
+    return HTTPException(
+        status_code=429,
+        detail=f"Too many requests. Please try again in {retry} seconds.",
+        headers={"Retry-After": str(retry)},
+    )
+
+
+class RedisLimiter:
+    """Same interface as RateLimiter, sliding window stored in Redis sorted sets (score = unix time)."""
+
+    PREFIX = "rl:"
+
+    def __init__(self, client, clock=time.time):
+        self._r = client
+        self._clock = clock
+
+    def _k(self, key: str) -> str:
+        return self.PREFIX + key
+
+    def hit(self, key: str) -> None:
+        now = self._clock()
+        pipe = self._r.pipeline()
+        pipe.zadd(self._k(key), {f"{now}:{uuid.uuid4().hex[:8]}": now})
+        pipe.expire(self._k(key), 86400)
+        pipe.execute()
+
+    def is_blocked(self, key: str, limit: int, window: float) -> bool:
+        k = self._k(key)
+        pipe = self._r.pipeline()
+        pipe.zremrangebyscore(k, 0, self._clock() - window)
+        pipe.zcard(k)
+        return pipe.execute()[-1] >= limit
+
+    def reset(self, key: str) -> None:
+        self._r.delete(self._k(key))
+
+    def check(self, key: str, limit: int, window: float) -> None:
+        # add first, then count, in one transaction: two workers can never both slip under the limit
+        k, now = self._k(key), self._clock()
+        member = f"{now}:{uuid.uuid4().hex[:8]}"
+        pipe = self._r.pipeline(transaction=True)
+        pipe.zremrangebyscore(k, 0, now - window)
+        pipe.zadd(k, {member: now})
+        pipe.zcard(k)
+        pipe.zrange(k, 0, 0, withscores=True)
+        pipe.expire(k, int(window) + 1)
+        _, _, count, oldest, _ = pipe.execute()
+        if count > limit:
+            self._r.zrem(k, member)  # a rejected request does not extend the block
+            first = oldest[0][1] if oldest else now
+            raise _too_many(max(1, int(window - (now - first)) + 1))
+
+
+class FallbackLimiter:
+    """Use Redis; if it errors, log once and answer from the in-memory limiter instead."""
+
+    def __init__(self, primary, fallback):
+        self._p, self._f, self._warned = primary, fallback, False
+
+    def _call(self, name, *args):
+        try:
+            return getattr(self._p, name)(*args)
+        except HTTPException:
+            raise
+        except Exception as e:
+            if not self._warned:
+                logging.getLogger(__name__).warning("Redis rate limiter unavailable (%s: %s); using in-memory limiter", type(e).__name__, e)
+                self._warned = True
+            return getattr(self._f, name)(*args)
+
+    def hit(self, key):
+        return self._call("hit", key)
+
+    def is_blocked(self, key, limit, window):
+        return self._call("is_blocked", key, limit, window)
+
+    def reset(self, key):
+        return self._call("reset", key)
+
+    def check(self, key, limit, window):
+        return self._call("check", key, limit, window)
+
+
+def build_limiter(url: str | None = None):
+    url = os.getenv("REDIS_URL", "") if url is None else url
+    memory = RateLimiter()
+    if not url:
+        return memory
+    try:
+        import redis
+        client = redis.Redis.from_url(url, socket_connect_timeout=2, socket_timeout=2)
+        client.ping()
+    except Exception as e:
+        logging.getLogger(__name__).warning("REDIS_URL set but Redis is not usable (%s: %s); using in-memory limiter", type(e).__name__, e)
+        return memory
+    logging.getLogger(__name__).info("Rate limiting uses Redis")
+    return FallbackLimiter(RedisLimiter(client), memory)
+
+
+limiter = build_limiter()

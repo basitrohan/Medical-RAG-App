@@ -12,6 +12,12 @@ DB = Path("data/users.db")
 
 def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else argv
+    from app.core import db
+    if db.is_pg():
+        print("DATABASE_URL is set (Postgres). This script only handles the local SQLite file.\n"
+              "For Postgres take a backup first (Supabase dashboard > Database > Backups, or pg_dump), then run in the SQL editor:\n"
+              "  DELETE FROM login_challenges; DELETE FROM pending_signups; DELETE FROM users;")
+        return 1
     if not DB.exists():
         print(f"{DB} not found. Run this from the backend/ folder.")
         return 1

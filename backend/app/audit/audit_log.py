@@ -5,7 +5,7 @@
   removing any past row breaks the chain. Check it with:  python -m app.audit.audit_log verify
 - Privacy: the question is stored scrubbed (emails, phone numbers, long digit strings removed) next to a hash
   of the original. IPs are stored only as a salted, truncated hash. Passwords and tokens are never logged.
-- Separate database file (AUDIT_DB_PATH) so it can have its own permissions and backups.
+- Storage: a separate SQLite file (AUDIT_DB_PATH) by default; the audit_log table in Postgres when DATABASE_URL is set.
 - A logging failure never breaks /ask (it prints an error instead).
 """
 import hashlib
@@ -15,6 +15,7 @@ import re
 import sqlite3
 import sys
 import threading
+from app.core import db as _db
 from datetime import datetime, timezone
 
 DB_PATH = os.getenv("AUDIT_DB_PATH", "audit.db")
@@ -28,7 +29,7 @@ FIELDS = [
     "sources_json", "retrieval_scores_json", "grounded", "model_version", "pipeline_version",
     "response_time_ms", "error",
 ]
-STATUSES = {"success", "blocked", "emergency", "error", "timeout"}
+STATUSES = {"success", "blocked", "emergency", "error", "timeout", "admin"}
 
 SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS audit_log (
@@ -42,6 +43,23 @@ BEGIN SELECT RAISE(ABORT, 'audit_log is append-only'); END;
 CREATE TRIGGER IF NOT EXISTS audit_no_delete BEFORE DELETE ON audit_log
 BEGIN SELECT RAISE(ABORT, 'audit_log is append-only'); END;
 """
+
+PG_SCHEMA = [
+    f"""CREATE TABLE IF NOT EXISTS audit_log (
+        id BIGSERIAL PRIMARY KEY,
+        {", ".join(f"{f} TEXT" for f in FIELDS)},
+        prev_hash TEXT NOT NULL,
+        entry_hash TEXT NOT NULL)""",
+    """CREATE OR REPLACE FUNCTION audit_log_block() RETURNS trigger AS $$
+       BEGIN RAISE EXCEPTION 'audit_log is append-only'; END; $$ LANGUAGE plpgsql""",
+    "DROP TRIGGER IF EXISTS audit_no_modify ON audit_log",
+    "CREATE TRIGGER audit_no_modify BEFORE UPDATE OR DELETE ON audit_log FOR EACH ROW EXECUTE FUNCTION audit_log_block()",
+    "DROP TRIGGER IF EXISTS audit_no_truncate ON audit_log",
+    "CREATE TRIGGER audit_no_truncate BEFORE TRUNCATE ON audit_log FOR EACH STATEMENT EXECUTE FUNCTION audit_log_block()",
+    "ALTER TABLE audit_log ENABLE ROW LEVEL SECURITY",  # Supabase: the public anon key must never read it
+]
+_PG_READY: set = set()  # database URLs whose audit schema was created by this process
+_PG_LOCK_ID = 727001   # advisory lock: serialises chain appends across all workers
 
 # ------------------------------------------------------------------ privacy helpers
 _EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
@@ -70,6 +88,20 @@ def _connect() -> sqlite3.Connection:
     conn.execute("PRAGMA journal_mode=WAL")
     conn.executescript(SCHEMA)
     return conn
+
+
+def ensure_schema() -> None:
+    """Create the audit table if needed (both backends). Safe to call repeatedly."""
+    if _db.is_pg():
+        if _db.DATABASE_URL in _PG_READY:
+            return
+        with _db.pg_conn() as c:
+            c.execute("SELECT pg_advisory_xact_lock(727003)")
+            for stmt in PG_SCHEMA:
+                c.execute(stmt)
+        _PG_READY.add(_db.DATABASE_URL)
+    else:
+        _connect().close()
 
 
 def _canonical(row: dict) -> str:
@@ -109,6 +141,9 @@ def log_event(*, question: str, status: str, user_id=None, user_role=None, sessi
             "error": (error or None) and str(error)[:500],
         }
         row = {k: (None if v is None else str(v)) for k, v in row.items()}
+        if _db.is_pg():
+            _append_pg(row)
+            return
         with _lock:
             conn = _connect()
             try:
@@ -131,18 +166,41 @@ def log_event(*, question: str, status: str, user_id=None, user_role=None, sessi
         print(f"[audit] FAILED to write audit entry: {type(e).__name__}: {e}", file=sys.stderr)
 
 
+def _append_pg(row: dict) -> None:
+    ensure_schema()
+    with _db.pg_conn() as c:  # one transaction: commits when the block ends
+        c.execute("SELECT pg_advisory_xact_lock(?)", (_PG_LOCK_ID,))  # two workers can't extend the same chain end
+        last = c.execute("SELECT entry_hash FROM audit_log ORDER BY id DESC LIMIT 1").fetchone()
+        prev = last[0] if last else GENESIS
+        digest = _entry_hash(prev, row)
+        c.execute(
+            f"INSERT INTO audit_log ({', '.join(FIELDS)}, prev_hash, entry_hash) "
+            f"VALUES ({', '.join('?' * len(FIELDS))}, ?, ?)",
+            [row[f] for f in FIELDS] + [prev, digest],
+        )
+
+
+def _check_rows(rows):
+    prev, n = GENESIS, 0
+    for r in rows:
+        rid, vals, p, h = r[0], r[1:1 + len(FIELDS)], r[-2], r[-1]
+        row = dict(zip(FIELDS, vals))
+        if p != prev or _entry_hash(prev, row) != h:
+            return False, n, rid
+        prev, n = h, n + 1
+    return True, n, None
+
+
 def verify_chain(db_path: str | None = None):
     """Returns (ok, entries_checked, first_bad_id). Detects edited, deleted or reordered rows."""
+    query = f"SELECT id, {', '.join(FIELDS)}, prev_hash, entry_hash FROM audit_log ORDER BY id"
+    if _db.is_pg() and db_path is None:
+        ensure_schema()
+        with _db.pg_conn() as c:
+            return _check_rows(c.execute(query).fetchall())
     conn = sqlite3.connect(db_path or DB_PATH)
     try:
-        prev, n = GENESIS, 0
-        for r in conn.execute(f"SELECT id, {', '.join(FIELDS)}, prev_hash, entry_hash FROM audit_log ORDER BY id"):
-            rid, vals, p, h = r[0], r[1:1 + len(FIELDS)], r[-2], r[-1]
-            row = dict(zip(FIELDS, vals))
-            if p != prev or _entry_hash(prev, row) != h:
-                return False, n, rid
-            prev, n = h, n + 1
-        return True, n, None
+        return _check_rows(conn.execute(query))
     finally:
         conn.close()
 
