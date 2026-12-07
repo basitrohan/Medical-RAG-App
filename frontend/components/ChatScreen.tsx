@@ -63,7 +63,9 @@ export default function ChatScreen({ revealed: ready, token, username, onLogout,
           <p className="inline-block cursor-default text-xl font-bold text-accent transition-all duration-300 ease-apple hover:scale-110 hover:brightness-110 hover:drop-shadow-[0_0_10px_rgb(var(--accent)/0.55)]">Glyco.</p>
           <p className="mt-0.5 text-[11px] text-muted">Diabetic Assistant</p>
         </div>
-        <div className="flex justify-end"><ProfileMenu username={username} onLogout={onLogout} onDelete={onDelete} /></div>
+        
+        {/*  FIXED: Added token={token} here */}
+        <div className="flex justify-end"><ProfileMenu username={username} token={token} onLogout={onLogout} onDelete={onDelete} /></div>
       </header>
 
       <section className="absolute inset-0 overflow-y-auto pb-36 pt-24">
