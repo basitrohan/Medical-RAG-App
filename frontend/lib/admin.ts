@@ -11,7 +11,12 @@ export type LogEvent = {
 async function call<T>(path: string, token: string, init: RequestInit = {}): Promise<T> {
   const res = await fetch(`${API_URL}${path}`, {
     ...init,
-    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", ...(init.headers || {}) },
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+      "ngrok-skip-browser-warning": "true", // stops ngrok's free-tier warning page from answering instead of the backend
+      ...(init.headers || {}),
+    },
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
