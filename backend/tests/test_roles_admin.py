@@ -214,3 +214,46 @@ def test_build_limiter_defaults_to_memory_and_survives_bad_url():
     from app.core.ratelimit import RateLimiter, build_limiter
     assert isinstance(build_limiter(""), RateLimiter)
     assert isinstance(build_limiter("redis://127.0.0.1:1/0"), RateLimiter)  # unreachable (or package missing) -> memory
+
+
+def test_no_self_service_account_deletion(adm):
+    t = make(adm, "alice")
+    assert adm.client.post("/account/deactivate", headers=auth(t)).status_code in (404, 405)
+    assert adm.client.delete("/admin/users/alice", headers=auth(t)).status_code == 403
+    assert adm.users_db.get_user("alice")["is_active"]
+
+
+def test_admin_deletes_doctor_but_audit_history_stays(adm):
+    boss = make(adm, "boss", "admin"); doc = make(adm, "drbob")
+    h = auth(boss)
+    adm.client.post("/ask", json={"question": "A1C target?"}, headers=auth(doc))
+    assert adm.client.delete("/admin/users/drbob", headers=h).json() == {"deleted": "drbob"}
+    assert adm.users_db.get_user("drbob") is None
+    assert adm.client.get("/me", headers=auth(doc)).status_code == 401
+    ev = adm.client.get("/admin/users/drbob/logs", headers=h).json()["events"]
+    assert any(e["status"] == "success" for e in ev)  # history survives account deletion
+    assert adm.client.delete("/admin/users/nobody", headers=h).status_code == 404
+    assert adm.client.delete("/admin/users/boss", headers=h).status_code == 400  # not yourself
+
+
+def test_admin_cannot_delete_another_admin_directly(adm):
+    h = auth(make(adm, "boss", "admin")); make(adm, "boss2", "admin")
+    assert adm.client.delete("/admin/users/boss2", headers=h).status_code == 400
+    adm.client.post("/admin/users/boss2/role", json={"role": "user"}, headers=h)
+    assert adm.client.delete("/admin/users/boss2", headers=h).status_code == 200
+
+
+def test_admin_can_read_one_users_logs_and_viewing_is_audited(adm):
+    boss = make(adm, "boss", "admin"); doc = make(adm, "drbob"); other = make(adm, "drsue")
+    for t in (doc, other):
+        adm.client.post("/ask", json={"question": "What is the A1C target? call 0300 1234567"}, headers=auth(t))
+    h = auth(boss)
+    r = adm.client.get("/admin/users/drbob/logs", headers=h).json()["events"]
+    assert r and all(e["user_id"] == "drbob" for e in r)
+    assert "1234567" not in str(r) and "hash" not in str(r).lower()        # scrubbed, no hashes
+    assert adm.client.get("/admin/users/drbob/logs", headers=auth(doc)).status_code == 403   # doctors cannot
+    allr = adm.client.get("/admin/logs?status=success&limit=1", headers=h).json()["events"]
+    assert len(allr) == 1
+    assert adm.client.get("/admin/logs", headers=auth(other)).status_code == 403
+    notes = [e["question_scrubbed"] for e in adm.client.get("/admin/logs?status=admin", headers=h).json()["events"]]
+    assert any(n == "view_logs drbob" for n in notes)

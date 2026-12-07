@@ -9,6 +9,10 @@ import sqlite3
 import threading
 from contextlib import contextmanager
 
+from dotenv import load_dotenv
+
+load_dotenv()  # must run before DATABASE_URL is read (this module is imported before security.py loads .env)
+
 DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
 
 try:  # psycopg is only needed when DATABASE_URL is set

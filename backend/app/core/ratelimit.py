@@ -9,7 +9,10 @@ import time
 import uuid
 from collections import defaultdict, deque
 
+from dotenv import load_dotenv
 from fastapi import HTTPException
+
+load_dotenv()
 
 # Only enable behind exactly ONE trusted reverse proxy / tunnel (ngrok, Cloudflare, nginx).
 # The proxy appends the real client address as the LAST X-Forwarded-For entry; earlier entries can be forged.

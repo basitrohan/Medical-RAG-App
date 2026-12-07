@@ -180,7 +180,7 @@ def test_sql_injection_in_login_is_just_a_failed_login(env):
 
 def test_deactivated_account_token_stops_working(env):
     token = signup_and_login(env)
-    assert env.client.post("/account/deactivate", headers=auth(token)).status_code == 200
+    env.users_db.deactivate_user("alice")  # only an admin can do this through the API
     r = env.client.post("/ask", json={"question": "hello"}, headers=auth(token))
     assert r.status_code == 401
 

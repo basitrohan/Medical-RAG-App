@@ -12,7 +12,7 @@ from app.core.security import get_current_user, create_access_token, verify_pass
 from app.core.users_db import (
     INTEGRITY_ERRORS,
     get_user, create_user, get_user_by_email,
-    create_pending_signup, get_pending_signup, delete_pending_signup, deactivate_user,
+    create_pending_signup, get_pending_signup, delete_pending_signup,
     increment_pending_attempts, purge_expired_pending,
     create_login_challenge, get_login_challenge, increment_login_attempts, delete_login_challenge,
 )
@@ -184,10 +184,7 @@ def me(current_user: str = Depends(get_current_user)):
     return {"username": current_user, "role": get_user_role(current_user)}
 
 
-@router.post("/account/deactivate")
-def deactivate_account(current_user: str = Depends(get_current_user)):
-    deactivate_user(current_user)
-    return {"message": "Account deactivated"}
+# Accounts can only be deactivated or deleted by an admin (see /admin/users/...); there is no self-service delete.
 
 @router.post("/ask", response_model=AnswerResponse)
 def ask_question(request: QuestionRequest, http_request: Request, current_user: str = Depends(get_current_user)):

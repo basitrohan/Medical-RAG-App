@@ -1,15 +1,23 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
+import { useTheme } from "next-themes";
 import gsap from "gsap";
-import { ChevronDown, LogOut, Trash2, User } from "lucide-react";
-import ThemeSwitch from "./ThemeSwitch";
-import { DOCTOR } from "@/lib/profile";
-type Props = { username: string; onLogout: () => void; onDelete: () => void };
+import { ChevronDown, LogOut, Moon, ShieldCheck, Sun, User } from "lucide-react";
+import AdminPanel from "./AdminPanel";
+import { getMe } from "@/lib/admin";
+type Props = { username: string; token: string; onLogout: () => void };
 
-export default function ProfileMenu({ username, onLogout, onDelete }: Props) {
+export default function ProfileMenu({ username, token, onLogout }: Props) {
   const [open, setOpen] = useState(false);
+  const [isAdmin, setIsAdmin] = useState(false);
+  const [adminOpen, setAdminOpen] = useState(false);
+  const [mounted, setMounted] = useState(false);
+  const { theme, setTheme, resolvedTheme } = useTheme();
   const wrap = useRef<HTMLDivElement>(null);
   const panel = useRef<HTMLDivElement>(null);
+  useEffect(() => setMounted(true), []);
+  // the server decides who is an admin; the menu entry is only a convenience
+  useEffect(() => { getMe(token).then((m) => setIsAdmin(m.role === "admin")).catch(() => setIsAdmin(false)); }, [token]);
 
   useEffect(() => {
     if (!open) return;
@@ -20,6 +28,14 @@ export default function ProfileMenu({ username, onLogout, onDelete }: Props) {
     document.addEventListener("mousedown", out); document.addEventListener("keydown", esc);
     return () => { document.removeEventListener("mousedown", out); document.removeEventListener("keydown", esc); };
   }, [open]);
+
+  const active = mounted ? resolvedTheme : undefined;
+  const opt = (v: "light" | "dark", Icon: typeof Sun, label: string) => (
+    <button onClick={() => setTheme(v)} aria-pressed={active === v}
+      className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-medium transition-all duration-300 ease-apple active:scale-95 ${active === v ? "bg-surface text-ink shadow-sm" : "text-muted hover:text-ink"}`}>
+      <Icon size={13} /> {label}
+    </button>
+  );
 
   return (
     <div ref={wrap} className="relative">
@@ -32,28 +48,27 @@ export default function ProfileMenu({ username, onLogout, onDelete }: Props) {
       {open && (
         <div ref={panel} role="menu" className="glass absolute right-0 top-full z-40 mt-2 w-64 rounded-2xl bg-surface/45 p-2">
           <div data-i className="px-3 py-2.5">
-            <p className="text-sm font-semibold">Dr. {username}</p>
-            <dl className="mt-1.5 space-y-0.5 text-xs">
-              <div className="flex justify-between gap-3"><dt className="text-muted">Doctor ID</dt><dd className="font-medium">{DOCTOR.id}</dd></div>
-              <div className="flex justify-between gap-3"><dt className="text-muted">Role</dt><dd className="font-medium">{DOCTOR.role}</dd></div>
-            </dl>
+            <p className="text-sm font-semibold">{username}</p>
           </div>
           <div data-i className="mx-1 my-1 h-px bg-ink/10" />
-          <div data-i className="flex items-center justify-between px-3 py-2">
-            <p className="text-[11px] font-medium uppercase tracking-wide text-muted">Appearance</p>
-            <ThemeSwitch />
+          <div data-i className="px-1 py-1">
+            <p className="px-2 pb-1.5 text-[11px] font-medium uppercase tracking-wide text-muted">Appearance</p>
+            <div className="flex gap-1 rounded-xl bg-ink/5 p-1">{opt("light", Sun, "Light")}{opt("dark", Moon, "Dark")}</div>
           </div>
           <div data-i className="mx-1 my-1 h-px bg-ink/10" />
+          {isAdmin && (
+            <button data-i role="menuitem" onClick={() => { setOpen(false); setAdminOpen(true); }}
+              className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-sm text-ink transition-colors duration-200 hover:bg-ink/5 active:scale-[0.98]">
+              <ShieldCheck size={15} /> Admin panel
+            </button>
+          )}
           <button data-i role="menuitem" onClick={onLogout}
             className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-sm text-ink transition-colors duration-200 hover:bg-ink/5 active:scale-[0.98]">
             <LogOut size={15} /> Log out
           </button>
-          <button data-i role="menuitem" onClick={onDelete}
-            className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-sm text-red-500 transition-colors duration-200 hover:bg-red-500/10 active:scale-[0.98]">
-            <Trash2 size={15} /> Delete account
-          </button>
         </div>
       )}
+      {adminOpen && <AdminPanel token={token} me={username} onClose={() => setAdminOpen(false)} />}
     </div>
   );
 }

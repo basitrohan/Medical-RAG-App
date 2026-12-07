@@ -7,6 +7,10 @@ from app.core.users_db import init_db
 
 init_db()
 
+from app.core import db as _db
+from app.core.ratelimit import limiter as _limiter
+print(f"[startup] database: {'POSTGRES' if _db.is_pg() else 'SQLITE (local file)'}; rate limiter: {'REDIS' if type(_limiter).__name__ == 'FallbackLimiter' else 'in-memory'}")
+
 # API docs are an attack-surface map: off unless you opt in (ENABLE_DOCS=true in .env for local work)
 ENABLE_DOCS = os.getenv("ENABLE_DOCS", "false").lower() in ("1", "true", "yes")
 app = FastAPI(
@@ -25,7 +29,7 @@ allowed_origins = [
 app.add_middleware(
     CORSMiddleware,
     allow_origins=allowed_origins,
-    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
     allow_headers=["*"],
 )
 

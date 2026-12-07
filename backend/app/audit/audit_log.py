@@ -166,6 +166,34 @@ def log_event(*, question: str, status: str, user_id=None, user_role=None, sessi
         print(f"[audit] FAILED to write audit entry: {type(e).__name__}: {e}", file=sys.stderr)
 
 
+VIEW_FIELDS = ["id", "timestamp_utc", "user_id", "user_role", "status", "blocked", "safety_category",
+               "risk_level", "question_scrubbed", "grounded", "response_time_ms", "error"]
+
+
+def query_events(user_id: str | None = None, status: str | None = None, limit: int = 50, offset: int = 0) -> list[dict]:
+    """Newest first. Used by the admin endpoints; returns the scrubbed question, never hashes or IP hashes."""
+    limit, offset = max(1, min(int(limit), 200)), max(0, int(offset))
+    where, args = [], []
+    if user_id:
+        where.append("lower(user_id) = lower(?)"); args.append(user_id)
+    if status:
+        where.append("status = ?"); args.append(status)
+    sql = (f"SELECT {', '.join(VIEW_FIELDS)} FROM audit_log" + (f" WHERE {' AND '.join(where)}" if where else "")
+           + " ORDER BY id DESC LIMIT ? OFFSET ?")
+    args += [limit, offset]
+    ensure_schema()
+    if _db.is_pg():
+        with _db.pg_conn() as c:
+            rows = c.execute(sql, args).fetchall()
+    else:
+        conn = sqlite3.connect(DB_PATH)
+        try:
+            rows = conn.execute(sql, args).fetchall()
+        finally:
+            conn.close()
+    return [dict(zip(VIEW_FIELDS, r)) for r in rows]
+
+
 def _append_pg(row: dict) -> None:
     ensure_schema()
     with _db.pg_conn() as c:  # one transaction: commits when the block ends
