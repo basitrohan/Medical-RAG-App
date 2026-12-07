@@ -17,9 +17,9 @@ const rise = (revealed: boolean, delay: number) => ({ style: { transitionDelay: 
 // Where each chip starts (gathered toward the centre) before it spreads out to its place.
 const SPREAD = ["translateX(60%) scale(.8)", "translateX(-60%) scale(.8)", "translateY(-90%) scale(.8)"];
 
-type Props = { revealed: boolean; token: string; username: string; onLogout: () => void; onDelete: () => void };
+type Props = { revealed: boolean; token: string; username: string; onLogout: () => void; onDelete?: () => void /* unused, kept so page.tsx still compiles */ };
 
-export default function ChatScreen({ revealed: ready, token, username, onLogout, onDelete }: Props) {
+export default function ChatScreen({ revealed: ready, token, username, onLogout }: Props) {
   // Mount hidden, then animate in on the next frames (Apple-style ease) instead of popping in.
   const [shown, setShown] = useState(false);
   useEffect(() => {
@@ -64,8 +64,7 @@ export default function ChatScreen({ revealed: ready, token, username, onLogout,
           <p className="mt-0.5 text-[11px] text-muted">Diabetic Assistant</p>
         </div>
         
-        {/*  FIXED: Added token={token} here */}
-        <div className="flex justify-end"><ProfileMenu username={username} token={token} onLogout={onLogout} onDelete={onDelete} /></div>
+        <div className="flex justify-end"><ProfileMenu username={username} token={token} onLogout={onLogout} /></div>
       </header>
 
       <section className="absolute inset-0 overflow-y-auto pb-36 pt-24">

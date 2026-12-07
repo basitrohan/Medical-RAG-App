@@ -2,13 +2,13 @@
 import { useEffect, useRef, useState } from "react";
 import { useTheme } from "next-themes";
 import gsap from "gsap";
-import { ChevronDown, LogOut, Moon, ShieldCheck, Sun, User, UserX } from "lucide-react"; // 👈 Added UserX icon
+import { ChevronDown, LogOut, Moon, ShieldCheck, Sun, User } from "lucide-react";
 import AdminPanel from "./AdminPanel";
 import { getMe } from "@/lib/admin";
 
-type Props = { username: string; token: string; onLogout: () => void; onDelete: () => void };
+type Props = { username: string; token: string; onLogout: () => void };
 
-export default function ProfileMenu({ username, token, onLogout, onDelete }: Props) {
+export default function ProfileMenu({ username, token, onLogout }: Props) {
   const [open, setOpen] = useState(false);
   const [isAdmin, setIsAdmin] = useState(false);
   const [adminOpen, setAdminOpen] = useState(false);
@@ -63,12 +63,6 @@ export default function ProfileMenu({ username, token, onLogout, onDelete }: Pro
             </button>
           )}
           
-          {/*  Added the Delete Account button here */}
-          <button data-i role="menuitem" onClick={() => { setOpen(false); onDelete(); }}
-            className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-sm text-red-500 transition-colors duration-200 hover:bg-red-500/10 active:scale-[0.98]">
-            <UserX size={15} /> Delete Account
-          </button>
-
           <button data-i role="menuitem" onClick={onLogout}
             className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-sm text-ink transition-colors duration-200 hover:bg-ink/5 active:scale-[0.98]">
             <LogOut size={15} /> Log out
