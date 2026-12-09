@@ -1,11 +1,15 @@
 # /Upload, /Ask, /ChatEndPoints
 import hmac
+import json
 import os
+import queue
+import threading
 import secrets
 import string
 import time
 from datetime import datetime, timedelta, timezone
 from fastapi import Depends, HTTPException, APIRouter, Request
+from fastapi.responses import StreamingResponse
 from fastapi.security import OAuth2PasswordRequestForm
 from pydantic import BaseModel
 from app.core.security import get_current_user, create_access_token, verify_password, hash_password, hash_otp, DUMMY_HASH
@@ -25,6 +29,7 @@ from app.generation.llm import generate_answer, build_context
 from app.generation.guardrails import check_groundedness, check_input_safety, check_risk_level, JUDGE_MODEL
 from app.retrieval.reranker import RERANK_ENABLED, RERANK_MODEL
 from app.audit.audit_log import log_event
+from app.core.tracing import observe, propagate, pseudonym, update_span
 import app.generation.llm as _llm
 
 router = APIRouter()
@@ -186,12 +191,60 @@ def me(current_user: str = Depends(get_current_user)):
 
 # Accounts can only be deactivated or deleted by an admin (see /admin/users/...); there is no self-service delete.
 
+@observe(name="ask", capture_input=False, capture_output=False)
+def _ask_traced(request: QuestionRequest, http_request: Request, current_user: str, emit=None):
+    # user_id / session_id are attached to the whole trace (hashed user id, never the username)
+    with propagate(user_id=pseudonym(current_user), session_id=(http_request.headers.get("x-session-id") or "")[:200] or None):
+        return _ask(request, http_request, current_user, emit)
+
+
 @router.post("/ask", response_model=AnswerResponse)
 def ask_question(request: QuestionRequest, http_request: Request, current_user: str = Depends(get_current_user)):
+    return _ask_traced(request, http_request, current_user)
+
+
+@router.post("/ask/stream")
+def ask_stream(request: QuestionRequest, http_request: Request, current_user: str = Depends(get_current_user)):
+    """Same pipeline and the same checks as /ask, sent as server-sent events: `status` messages while it works,
+    `text` events with the answer so far, then one `final` event with the checked answer, sources and badge
+    (the UI replaces the streamed text with it). `error` is sent instead of `final` when the request is refused."""
+    events: queue.Queue = queue.Queue()
+
+    def work():  # the whole pipeline runs in this one thread, so tracing and the audit log behave as in /ask
+        try:
+            result = _ask_traced(request, http_request, current_user, emit=events.put)
+            events.put({"type": "final", **result.model_dump()})
+        except HTTPException as e:
+            events.put({"type": "error", "status": e.status_code, "detail": str(e.detail)})
+        except Exception:
+            events.put({"type": "error", "status": 500, "detail": "Something went wrong. Please try again."})
+        finally:
+            events.put(None)
+
+    threading.Thread(target=work, daemon=True).start()
+
+    def sse():
+        while True:
+            item = events.get()
+            if item is None:
+                return
+            yield f"data: {json.dumps(item)}\n\n"
+
+    return StreamingResponse(sse(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+def _ask(request: QuestionRequest, http_request: Request, current_user: str, emit=None):
+    def progress(text: str):
+        if emit:
+            emit({"type": "status", "text": text})
+
     started = time.perf_counter()
     state = {"safety_category": None, "risk_level": None}
 
     def audit(**kw):  # one audit entry per request, whatever the outcome (never raises)
+        update_span(metadata={"status": str(kw.get("status", "unknown")), "safety": str(kw.get("safety_category")),
+                              "risk": str(kw.get("risk_level")), "grounded": str(kw.get("grounded"))})
         log_event(
             question=request.question[:MAX_QUESTION_CHARS], user_id=current_user, user_role=get_user_role(current_user),
             session_id=http_request.headers.get("x-session-id"),
@@ -211,6 +264,7 @@ def ask_question(request: QuestionRequest, http_request: Request, current_user: 
         raise HTTPException(status_code=400, detail=f"Question is too long (max {MAX_QUESTION_CHARS} characters).")
 
     try:
+        progress("Checking your question…")
         safety = check_input_safety(request.question)
         state["safety_category"] = safety["category"]
         if safety["category"] == "error":  # safety classifier unavailable: do not answer unchecked
@@ -241,8 +295,13 @@ def ask_question(request: QuestionRequest, http_request: Request, current_user: 
                 sources=[], grounded=False, unsupported_claims=[], risk_level="emergency",
             )
 
+        progress("Searching the ADA guidelines…")
         chunks = retrieve(request.question)
-        answer = generate_answer(request.question, chunks)
+        progress("Writing the answer…")
+        if emit:
+            answer = generate_answer(request.question, chunks, on_text=lambda t: emit({"type": "text", "text": t}))
+        else:
+            answer = generate_answer(request.question, chunks)
         context = build_context(chunks)
         check = check_groundedness(answer, context)
 

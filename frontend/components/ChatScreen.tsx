@@ -5,6 +5,7 @@ import ProfileMenu from "./ProfileMenu";
 import SiriOrb from "./SiriOrb";
 import MessageBubble from "./MessageBubble";
 import { Msg, askQuestion } from "@/lib/api";
+import { StreamError, askStream } from "@/lib/stream";
 
 const SUGGESTED = [
   "What is the target A1C for most adults with diabetes?",
@@ -30,6 +31,8 @@ export default function ChatScreen({ revealed: ready, token, username, onLogout 
   const [msgs, setMsgs] = useState<Msg[]>([]);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState(""); // what the backend is doing right now
+  const [streaming, setStreaming] = useState(false); // true once answer text has started to arrive
   const end = useRef<HTMLDivElement>(null);
   const area = useRef<HTMLTextAreaElement>(null);
   useEffect(() => { end.current?.scrollIntoView({ behavior: "smooth" }); }, [msgs, busy]);
@@ -38,15 +41,36 @@ export default function ChatScreen({ revealed: ready, token, username, onLogout 
     const text = (override ?? input).trim();
     if (!text || busy) return;
     setMsgs((m) => [...m, { id: crypto.randomUUID(), role: "user", text }]);
-    setInput(""); setBusy(true);
+    setInput(""); setBusy(true); setStatus(""); setStreaming(false);
     if (area.current) area.current.style.height = "auto";
+
+    const aid = crypto.randomUUID();
+    let created = false;
+    const put = (patch: Partial<Msg>) => {
+      if (!created) { created = true; setMsgs((m) => [...m, { id: aid, role: "assistant", text: "", ...patch } as Msg]); }
+      else setMsgs((m) => m.map((x) => (x.id === aid ? { ...x, ...patch } : x)));
+    };
     try {
-      const d = await askQuestion(text, token);
-      setMsgs((m) => [...m, { id: crypto.randomUUID(), role: "assistant", text: d.answer, sources: d.sources, grounded: d.grounded, unsupportedClaims: d.unsupported_claims }]);
+      const d = await askStream(text, token, {
+        onStatus: setStatus,
+        onText: (t) => { setStreaming(true); put({ text: t }); },
+      });
+      put({ text: d.answer, sources: d.sources, grounded: d.grounded, unsupportedClaims: d.unsupported_claims });
     } catch (err) {
       if (err instanceof Error && err.message === "SESSION_EXPIRED") { onLogout(); return; }
-      setMsgs((m) => [...m, { id: crypto.randomUUID(), role: "assistant", text: "Something went wrong. Please try again." }]);
-    } finally { setBusy(false); }
+      if (!created && err instanceof Error && err.message === "STREAM_UNAVAILABLE") {
+        // an older backend without /ask/stream: use the normal request
+        try {
+          const d = await askQuestion(text, token);
+          put({ text: d.answer, sources: d.sources, grounded: d.grounded, unsupportedClaims: d.unsupported_claims });
+          return;
+        } catch (err2) {
+          if (err2 instanceof Error && err2.message === "SESSION_EXPIRED") { onLogout(); return; }
+        }
+      }
+      const known = err instanceof StreamError && (err.status === 400 || err.status === 429);
+      put({ text: known ? (err as StreamError).detail : "Something went wrong. Please try again." });
+    } finally { setBusy(false); setStreaming(false); setStatus(""); }
   };
 
   return (
@@ -85,7 +109,7 @@ export default function ChatScreen({ revealed: ready, token, username, onLogout 
         ) : (
           <div className="mx-auto flex max-w-2xl flex-col gap-4 px-5 py-6" aria-live="polite">
             {msgs.map((m) => <MessageBubble key={m.id} m={m} />)}
-            {busy && <div role="status" aria-label="Glyco is typing" className="glass animate-rise flex w-fit items-center gap-1 rounded-2xl bg-surface/25 px-3 py-2.5">{[0, 1, 2].map((i) => <span key={i} className="h-1.5 w-1.5 animate-dot rounded-full bg-accent" style={{ animationDelay: `${i * 0.18}s` }} />)}</div>}
+            {busy && !streaming && <div role="status" aria-label="Glyco is typing" className="glass animate-rise flex w-fit items-center gap-1 rounded-2xl bg-surface/25 px-3 py-2.5">{[0, 1, 2].map((i) => <span key={i} className="h-1.5 w-1.5 animate-dot rounded-full bg-accent" style={{ animationDelay: `${i * 0.18}s` }} />)}{status && <span className="ml-2 text-[11px] text-muted">{status}</span>}</div>}
             <div ref={end} />
           </div>
         )}

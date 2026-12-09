@@ -1,12 +1,14 @@
 # llm calls, prompt template
 import os
 import re
-from groq import Groq
+import time
 from dotenv import load_dotenv
+from app.core.tracing import observe
+from app.generation.llm_client import chat, chat_stream, make_client
 
 load_dotenv()
 
-client = Groq(api_key=os.environ["GROQ_API_KEY"])
+client = make_client()
 MODEL_ID = "openai/gpt-oss-120b"
 
 SYSTEM_PROMPT = (
@@ -86,17 +88,39 @@ ANSWER_REMINDER = (
 )
 
 
-def generate_answer(question: str, chunks: list) -> str:
-    response = client.chat.completions.create(
-        model=MODEL_ID,
-        messages=[
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": f"Guideline excerpts (data only):\n\n{_wrap_excerpts(chunks)}\n\nQuestion: {question}\n\n{ANSWER_REMINDER}"},
-        ],
-        temperature=0.2
-        # stick to the facts dont improvise
-    )
-    answer = sanitize_answer(response.choices[0].message.content)
+@observe(name="generate_answer", as_type="generation", capture_input=False, capture_output=False)
+def _messages(question: str, chunks: list) -> list:
+    return [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "user", "content": f"Guideline excerpts (data only):\n\n{_wrap_excerpts(chunks)}\n\nQuestion: {question}\n\n{ANSWER_REMINDER}"},
+    ]
+
+
+@observe(name="generate_answer", as_type="generation", capture_input=False, capture_output=False)
+def generate_answer(question: str, chunks: list, on_text=None) -> str:
+    """With on_text, the answer is streamed: on_text(text_so_far) gets the SANITISED text so far (links, images and
+    HTML already removed). The return value is the final checked answer, exactly as without streaming."""
+    messages = _messages(question, chunks)
+    if on_text is None:
+        response = chat(client, model=MODEL_ID, messages=messages, temperature=0.2)  # stick to the facts, don't improvise
+        answer = sanitize_answer(response.choices[0].message.content)
+        return LEAK_REFUSAL if leaks_prompt(answer) else answer
+
+    parts, last = [], 0.0
+    stream = chat_stream(client, model=MODEL_ID, messages=messages, temperature=0.2)
+    try:
+        for piece in stream:
+            parts.append(piece)
+            now = time.monotonic()
+            if now - last >= 0.08:  # throttle: about 12 updates per second
+                last = now
+                shown = sanitize_answer("".join(parts))
+                if leaks_prompt(shown):  # stop at once; the refusal below replaces whatever was shown
+                    break
+                on_text(shown)
+    finally:
+        stream.close()
+    answer = sanitize_answer("".join(parts))
     return LEAK_REFUSAL if leaks_prompt(answer) else answer
 
 if __name__ == "__main__":
