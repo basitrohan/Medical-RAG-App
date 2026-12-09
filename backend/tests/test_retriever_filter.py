@@ -22,7 +22,7 @@ def retr(monkeypatch):
         "ids": [[d["id"] for d in docs["dense"]]], "documents": [[d["text"] for d in docs["dense"]]],
         "metadatas": [[{"source": d["source"], "page": d["page"]} for d in docs["dense"]]]}))
     stub("app.retrieval.bm25_search", bm25_search=lambda q, top_k=20: docs["sparse"])
-    stub("app.retrieval.reranker", rerank=lambda q, c, top_k=5: c[:top_k])
+    stub("app.retrieval.reranker", rerank=lambda q, c, top_k=5: c[:top_k], RERANK_ENABLED=False, RERANK_MODEL="off")
     sys.modules.pop("app.retrieval.retriever", None)
     mod = importlib.import_module("app.retrieval.retriever")
     mod._docs = docs
@@ -64,7 +64,7 @@ def test_top_k_comes_from_env_as_an_int_and_is_the_default(monkeypatch):
         "app.ingestion.embedder": {"embed_query": lambda q: [0.0]},
         "app.retrieval.vector_store": {"get_collection": lambda: None},
         "app.retrieval.bm25_search": {"bm25_search": lambda q, top_k=20: []},
-        "app.retrieval.reranker": {"rerank": lambda q, c, top_k=5: c[:top_k]},
+        "app.retrieval.reranker": {"rerank": lambda q, c, top_k=5: c[:top_k], "RERANK_ENABLED": False, "RERANK_MODEL": "off"},
     }.items():
         m = types.ModuleType(name); m.__dict__.update(attrs); monkeypatch.setitem(sys.modules, name, m)
     mod = importlib.import_module("app.retrieval.retriever")
