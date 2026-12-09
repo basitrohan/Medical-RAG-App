@@ -9,4 +9,5 @@ python-multipart
 pwdlib
 argon2-cffi
 rank-bm25
+openai
 psycopg[binary,pool]

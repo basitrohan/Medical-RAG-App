@@ -2,6 +2,10 @@ import types
 
 import pytest
 
+pytest.importorskip("sentence_transformers")
+pytest.importorskip("chromadb")
+pytest.importorskip("rank_bm25")
+
 from app.retrieval import query_rewrite as qr
 from app.retrieval import retriever as rt
 
