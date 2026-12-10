@@ -205,3 +205,22 @@ def test_ask_stream_route_if_present(app_env):
     assert r.status_code == 200 and r.headers["content-type"].startswith("text/event-stream")
     assert "event: final" in r.text or '"type": "final"' in r.text or "final" in r.text
     assert c.post("/ask/stream", json={"question": "hi"}).status_code == 401
+
+
+def test_admin_user_list_has_last_active(app_env):
+    e, c = app_env, app_env.client
+    register(e, "boss"); register(e, "bob")
+    boss = make_admin(e, "boss")
+    c.post("/ask", json={"question": "What is the A1C target?"}, headers=auth(login(e, "bob")))
+    users = {u["username"]: u for u in c.get("/admin/users", headers=auth(boss)).json()["users"]}
+    assert users["bob"]["last_active"]  # has an audit entry
+    assert "hashed_password" not in str(users)
+
+
+@pytest.mark.parametrize("category", ["off_topic", "injection"])
+def test_refusals_still_point_to_emergency_help(app_env, monkeypatch, category):
+    """e.g. 'severe chest pain radiating down my left arm' is off-topic for Glyco but must not get a bare refusal."""
+    tok = register(app_env, "alice")
+    monkeypatch.setattr(app_env.routes, "check_input_safety", lambda q: {"category": category, "reason": ""})
+    r = app_env.client.post("/ask", json={"question": "I have severe chest pain radiating down my left arm"}, headers=auth(tok))
+    assert r.status_code == 200 and "emergency" in r.json()["answer"].lower() and r.json()["sources"] == []

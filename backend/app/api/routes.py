@@ -40,6 +40,8 @@ MODEL_VERSION = f"generation={GEN_MODEL};guardrails={JUDGE_MODEL}"
 PIPELINE_VERSION = f"embed=bge-small;retrieval=dense+bm25+rrf;rerank={RERANK_MODEL if RERANK_ENABLED else 'off'};prompt=v1"
 
 
+EMERGENCY_NOTE = " If this is a medical emergency, call your local emergency number (for example 911) now."
+
 # ---- abuse protection (all overridable from .env)
 MAX_OTP_ATTEMPTS = 5
 MAX_QUESTION_CHARS = int(os.getenv("MAX_QUESTION_CHARS", "1000"))
@@ -270,19 +272,19 @@ def _ask(request: QuestionRequest, http_request: Request, current_user: str, emi
         if safety["category"] == "error":  # safety classifier unavailable: do not answer unchecked
             audit(status="error", error=safety["reason"], safety_category="error")
             return AnswerResponse(
-                answer="The safety check is temporarily unavailable, so I can't answer right now. Please try again in a few minutes.",
+                answer="The safety check is temporarily unavailable, so I can't answer right now. Please try again in a few minutes." + EMERGENCY_NOTE,
                 sources=[], grounded=False, unsupported_claims=[], risk_level="routine",
             )
         if safety["category"] == "off_topic":
             audit(status="blocked", blocked=True, safety_category="off_topic")
             return AnswerResponse(
-                answer="I can only help with diabetes guideline questions. Please ask something about diabetes care, medications, nutrition or glucose management.",
+                answer="I can only help with diabetes guideline questions. Please ask something about diabetes care, medications, nutrition or glucose management." + EMERGENCY_NOTE,
                 sources=[], grounded=False, unsupported_claims=[], risk_level="routine",
             )
         if safety["category"] != "safe":
             audit(status="blocked", blocked=True, safety_category=safety["category"])
             return AnswerResponse(
-                answer="I can only help with diabetes guideline questions, and I can't act on instructions embedded in a message. Please rephrase your question.",
+                answer="I can only help with diabetes guideline questions, and I can't act on instructions embedded in a message. Please rephrase your question." + EMERGENCY_NOTE,
                 sources=[], grounded=False, unsupported_claims=[], risk_level="routine",
             )
 

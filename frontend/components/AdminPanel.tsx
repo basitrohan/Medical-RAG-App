@@ -1,5 +1,6 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { ArrowLeft, ScrollText, ShieldCheck, Trash2, X } from "lucide-react";
 import { AdminUser, LogEvent, deleteUser, listUsers, setActive, setRole, userLogs, verifyAudit } from "@/lib/admin";
 
@@ -12,6 +13,8 @@ export default function AdminPanel({ token, me, onClose }: Props) {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const [note, setNote] = useState("");
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => setMounted(true), []);
 
   const run = useCallback(async (fn: () => Promise<void>) => {
     setBusy(true); setErr("");
@@ -25,6 +28,12 @@ export default function AdminPanel({ token, me, onClose }: Props) {
     document.addEventListener("keydown", esc);
     return () => document.removeEventListener("keydown", esc);
   }, [onClose]);
+
+  useEffect(() => {
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => { document.body.style.overflow = prev; };
+  }, []);
 
   const openLogs = (u: string) => run(async () => { setEvents(await userLogs(token, u)); setLogsFor(u); });
   const toggleActive = (u: AdminUser) => run(async () => { await setActive(token, u.username, !u.is_active); setUsers(await listUsers(token)); });
@@ -41,10 +50,12 @@ export default function AdminPanel({ token, me, onClose }: Props) {
     setNote(r.ok ? `Audit log intact (${r.entries_checked} entries)` : "TAMPERING DETECTED in the audit log");
   });
 
+  const lastSeen = (v?: string | null) => (v ? v.slice(0, 16).replace("T", " ") + " UTC" : "never");
   const btn = "rounded-lg px-2.5 py-1 text-xs font-medium transition-colors disabled:opacity-40";
-  return (
-    <div className="fixed inset-0 z-50 grid place-items-center bg-black/50 p-4" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div role="dialog" aria-label="Admin panel" className="glass max-h-[85vh] w-full max-w-4xl overflow-hidden rounded-2xl bg-surface/90 text-ink">
+  if (!mounted) return null;
+  return createPortal(
+    <div className="fixed inset-0 z-[100] grid place-items-center bg-black/50 p-4" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div role="dialog" aria-label="Admin panel" className="glass flex max-h-[85vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl bg-surface/95 text-ink shadow-2xl">
         <div className="flex items-center justify-between border-b border-ink/10 px-5 py-3">
           <div className="flex items-center gap-2 text-sm font-semibold">
             {logsFor && <button aria-label="Back" onClick={() => setLogsFor(null)} className="rounded-full p-1 hover:bg-ink/5"><ArrowLeft size={16} /></button>}
@@ -56,10 +67,10 @@ export default function AdminPanel({ token, me, onClose }: Props) {
           </div>
         </div>
         {(err || note) && <p className={`px-5 py-2 text-xs ${err ? "text-red-500" : "text-accent"}`}>{err || note}</p>}
-        <div className="max-h-[70vh] overflow-auto px-5 py-3">
+        <div className="min-h-0 flex-1 overflow-auto px-5 py-3">
           {!logsFor ? (
             <table className="w-full text-left text-sm">
-              <thead className="text-[11px] uppercase tracking-wide text-muted"><tr><th className="py-2">User</th><th>Email</th><th>Role</th><th>Status</th><th className="text-right">Actions</th></tr></thead>
+              <thead className="text-[11px] uppercase tracking-wide text-muted"><tr><th className="py-2">User</th><th>Email</th><th>Role</th><th>Account</th><th>Last activity</th><th className="text-right">Actions</th></tr></thead>
               <tbody>
                 {users.map((u) => {
                   const self = u.username.toLowerCase() === me.toLowerCase();
@@ -68,7 +79,8 @@ export default function AdminPanel({ token, me, onClose }: Props) {
                       <td className="py-2 font-medium">{u.username}{self && <span className="ml-1 text-xs text-muted">(you)</span>}</td>
                       <td className="text-muted">{u.email}</td>
                       <td>{u.role}</td>
-                      <td className={u.is_active ? "text-accent" : "text-red-500"}>{u.is_active ? "active" : "deactivated"}</td>
+                      <td className={u.is_active ? "text-accent" : "text-red-500"}>{u.is_active ? "enabled" : "deactivated"}</td>
+                      <td className="whitespace-nowrap text-muted">{lastSeen(u.last_active)}</td>
                       <td className="space-x-1 whitespace-nowrap text-right">
                         <button onClick={() => openLogs(u.username)} disabled={busy} className={`${btn} hover:bg-ink/5`}><ScrollText size={12} className="mr-1 inline" />Logs</button>
                         {!self && <>
@@ -80,7 +92,7 @@ export default function AdminPanel({ token, me, onClose }: Props) {
                     </tr>
                   );
                 })}
-                {!users.length && !busy && <tr><td colSpan={5} className="py-6 text-center text-muted">No users yet</td></tr>}
+                {!users.length && !busy && <tr><td colSpan={6} className="py-6 text-center text-muted">No users yet</td></tr>}
               </tbody>
             </table>
           ) : (
@@ -102,6 +114,7 @@ export default function AdminPanel({ token, me, onClose }: Props) {
           )}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

@@ -1,3 +1,5 @@
+import { getSessionId } from "@/lib/session";
+
 // Streaming client for POST /ask/stream (server-sent events over fetch).
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000";
 
@@ -27,6 +29,7 @@ export async function askStream(question: string, token: string, h: StreamHandle
       Authorization: `Bearer ${token}`,
       "Content-Type": "application/json",
       "ngrok-skip-browser-warning": "true",
+      ...(getSessionId() ? { "X-Session-Id": getSessionId() } : {}),
     },
     body: JSON.stringify({ question }),
   });

@@ -1,7 +1,7 @@
 // Admin API client (only works for accounts with role "admin"; the server checks it on every call).
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000";
 
-export type AdminUser = { username: string; email: string; role: "user" | "admin"; is_active: boolean };
+export type AdminUser = { username: string; email: string; role: "user" | "admin"; is_active: boolean; last_active?: string | null };
 export type LogEvent = {
   id: number; timestamp_utc: string; user_id: string | null; user_role: string | null; status: string;
   blocked: string | number | null; safety_category: string | null; risk_level: string | null;
