@@ -38,7 +38,11 @@ def _target(admin: str, username: str) -> dict:
 @router.get("/users")
 def users(request: Request, admin: str = Depends(require_admin)):
     limiter.check(f"admin:{admin}", 60, 60)
-    return {"users": list_users()}
+    out = []
+    for u in list_users():
+        last = query_events(user_id=u["username"], limit=1)
+        out.append({**u, "last_active": last[0]["timestamp_utc"] if last else None})
+    return {"users": out}
 
 
 @router.post("/users/{username}/role")
