@@ -29,3 +29,6 @@ backend/data/users*.db
 
 .vscode/settings.json
 backend/data/vector_store/*.sqlite3
+backend/data/vector_store_backup_v1/
+backend/data/processed_backup_v1/
+backend/evals/results_backup_before_rerank/
