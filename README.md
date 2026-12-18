@@ -1,4 +1,4 @@
-﻿# Glyco — a secure Medical RAG over the ADA Standards of Care 2026
+﻿# Glyco a secure Medical RAG over the ADA Standards of Care 2026
  
 Glyco answers diabetes-guideline questions for clinicians, grounded **only** in the ADA *Standards of Care in Diabetes — 2026*. It is built as a production-style system, not a demo: hybrid retrieval with a re-ranker, input and output guardrails, emergency triage, authentication with emailed one-time codes, role-based admin controls, a tamper-evident audit log on Postgres, Redis-backed rate limits, streaming answers, an LLM fallback provider, Langfuse tracing, an automated evaluation suite, a red-team harness, a Power BI monitoring dashboard and CI.
  
